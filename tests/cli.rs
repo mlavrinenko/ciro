@@ -38,6 +38,23 @@ fn fails(cmd: &mut Command, expected: &str) {
     );
 }
 
+fn json_report(output: &Output) -> Value {
+    assert!(output.status.success(), "{output:?}");
+    let line = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(
+        line.ends_with('\n') && line.lines().count() == 1,
+        "{line:?}"
+    );
+    serde_json::from_str(line).unwrap()
+}
+
+#[test]
+fn json_requires_a_request() {
+    for flag in ["--config-path", "--check-config"] {
+        fails(ciro().args(["--json", flag]), "cannot be used");
+    }
+}
+
 #[test]
 fn config_path_needs_no_config() {
     let root = std::env::current_dir().unwrap().join("missing-config-dir");
@@ -73,16 +90,66 @@ fn non_utf8_config_is_not_treated_as_missing() {
     );
 }
 
+fn without_limits() -> String {
+    EXAMPLE
+        .replace("    limits: *limits", "")
+        .replace("      max_tokens: 1024", "")
+}
+
 #[test]
-fn dry_run_is_silent_without_stats_and_needs_no_credentials() {
+fn dry_run_is_silent_by_default_and_needs_no_credentials() {
+    for yaml in [EXAMPLE, &without_limits()] {
+        let output = ciro()
+            .env("CIRO_CONFIG", yaml)
+            .args(["--dry", "brief", "hello"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+    fails(ciro().args(["--dry", "--check-config"]), "cannot be used");
+}
+
+#[test]
+fn dry_json_reports_estimates_without_credentials_or_request_contents() {
     let output = ciro()
         .env("CIRO_CONFIG", EXAMPLE)
-        .args(["--dry", "savant", "hello"])
+        .args(["--dry", "--json", "brief", "hello world"])
         .output()
         .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(output.stdout.is_empty() && output.stderr.is_empty());
-    fails(ciro().args(["--dry", "--check-config"]), "cannot be used");
+    assert_eq!(
+        json_report(&output),
+        json!({
+            "type": "dry_run", "target": "brief", "provider": "subq", "model": "subq-savant-1.5",
+            "estimate": {
+                "input_tokens": 2, "budgeted_input_tokens": 3, "max_tokens": 1024,
+                "limits": {"context": 4194304, "input": 3872000, "output": 128000, "margin_percent": 15}
+            }
+        })
+    );
+    assert!(output.stderr.is_empty());
+    fails(
+        ciro()
+            .env("CIRO_CONFIG", EXAMPLE.replace("input: 3872000", "input: 1"))
+            .args(["--dry", "--json", "brief", "hello world"]),
+        "input limit",
+    );
+}
+
+#[test]
+fn dry_json_estimates_even_without_limits() {
+    let output = ciro()
+        .env("CIRO_CONFIG", without_limits())
+        .args(["--dry", "--json", "brief", "hello"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        json_report(&output)["estimate"],
+        json!({
+            "input_tokens": 1, "budgeted_input_tokens": 1, "max_tokens": null,
+            "limits": {"context": null, "input": null, "output": null, "margin_percent": 0}
+        })
+    );
 }
 
 #[test]
@@ -117,13 +184,13 @@ fn dry_stats_use_the_requested_cap_and_report_overflow_before_failing() {
 
 #[test]
 fn dry_stats_count_the_full_message_without_limits() {
-    let yaml = EXAMPLE
-        .replace("    limits: *limits", "")
-        .replace("      max_tokens: 1024", "");
     let child = spawn(
-        ciro()
-            .env("CIRO_CONFIG", yaml)
-            .args(["--dry", "--stats", "review@brief", "hello"]),
+        ciro().env("CIRO_CONFIG", without_limits()).args([
+            "--dry",
+            "--stats",
+            "review@brief",
+            "hello",
+        ]),
         "code",
     );
     let output = child.wait_with_output().unwrap();
@@ -342,6 +409,93 @@ fn exchange_response(
     let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
     req.respond(response).unwrap();
     (body, child.wait_with_output().unwrap())
+}
+
+#[test]
+fn json_preserves_text_and_reports_final_usage() {
+    let (body, output) = exchange(
+        ciro().args(["--json", "review@p"]),
+        "private context",
+        &[
+            json!({"choices":[{"index":0,"delta":{"content":" \"hello\"\n"}}]}),
+            json!({"choices":[{"index":0,"delta":{"content":"🌍\\ "},"finish_reason":"stop"}]}),
+            json!({"model":"example", "choices":[], "usage":{
+                "prompt_tokens":12, "completion_tokens":2, "total_tokens":14,
+                "prompt_tokens_details":{"cached_tokens":0}
+            }}),
+        ],
+    );
+    assert_eq!(body["stream"], true);
+    let report = json_report(&output);
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        report,
+        json!({
+            "type": "response", "target": "review@p", "provider": "local", "model": "example",
+            "text": " \"hello\"\n🌍\\ ", "duration_ms": report["duration_ms"].as_u64().unwrap(),
+            "usage": {
+                "input_tokens": 12, "output_tokens": 2, "total_tokens": 14,
+                "cache_read_input_tokens": 0, "cache_write_input_tokens": null
+            }
+        })
+    );
+}
+
+#[test]
+fn json_keeps_stats_on_stderr_and_unknown_counts_null() {
+    let (_, output) = exchange(
+        ciro().args(["--json", "--stats", "plain", "question"]),
+        "",
+        &[json!({"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]})],
+    );
+    let report = json_report(&output);
+    assert_eq!(report["text"], "OK");
+    assert!(
+        report["usage"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(Value::is_null)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("Input: n/a"));
+}
+
+#[test]
+fn json_never_publishes_invalid_or_partial_answers() {
+    for (text, last, error) in [
+        (
+            "partial",
+            json!({"error":{"message":"interrupted"}}),
+            "interrupted",
+        ),
+        (
+            "partial",
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}),
+            "token limit",
+        ),
+        (
+            " \n",
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+            "no text",
+        ),
+    ] {
+        let (_, output) = exchange(
+            ciro().args(["--json", "plain", "question"]),
+            "",
+            &[
+                json!({"choices":[{"index":0,"delta":{"content":text}}]}),
+                last,
+            ],
+        );
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{output:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(error),
+            "{output:?}"
+        );
+    }
 }
 
 #[test]

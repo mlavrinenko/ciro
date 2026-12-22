@@ -1,8 +1,8 @@
 use anyhow::{Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Optional local token budgets. Input is estimated, not a provider token count.
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -69,10 +69,15 @@ impl Limits {
     }
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Estimate<'a> {
     limits: &'a Limits,
+    #[serde(rename = "input_tokens")]
     tokens: usize,
+    #[serde(rename = "budgeted_input_tokens")]
     budgeted: usize,
+    #[serde(rename = "max_tokens")]
     output: Option<usize>,
 }
 

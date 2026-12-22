@@ -4,7 +4,13 @@
   "type": "object",
   "properties": {
     "limits": {
-      "$ref": "#/$defs/Limits"
+      "$ref": "#/$defs/Limits",
+      "default": {
+        "context": null,
+        "input": null,
+        "margin_percent": 0,
+        "output": null
+      }
     },
     "model": {
       "description": "Model name or upstream ModelConfig. A request_params value of \"{cache_key}\" uses the stable prefix digest.",

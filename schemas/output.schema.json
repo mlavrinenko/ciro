@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Report",
+  "type": "object",
+  "properties": {
+    "model": {
+      "type": "string"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "estimate": {
+          "$ref": "#/$defs/Estimate"
+        },
+        "type": {
+          "type": "string",
+          "const": "dry_run"
+        }
+      },
+      "required": [
+        "type",
+        "estimate"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "duration_ms": {
+          "type": "integer",
+          "format": "uint128",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "response"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "required": [
+        "type",
+        "text",
+        "usage",
+        "duration_ms"
+      ]
+    }
+  ],
+  "required": [
+    "target",
+    "provider",
+    "model"
+  ],
+  "$defs": {
+    "Estimate": {
+      "type": "object",
+      "properties": {
+        "budgeted_input_tokens": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "input_tokens": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "max_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "limits",
+        "input_tokens",
+        "budgeted_input_tokens",
+        "max_tokens"
+      ]
+    },
+    "Limits": {
+      "description": "Optional local token budgets. Input is estimated, not a provider token count.",
+      "type": "object",
+      "properties": {
+        "context": {
+          "description": "Total window for estimated input plus requested output.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1
+        },
+        "input": {
+          "description": "Maximum estimated input, including system prompt, wrapped context and question.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1
+        },
+        "margin_percent": {
+          "description": "Extra percentage for tokenizer differences and provider framing.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "output": {
+          "description": "Maximum model.max_tokens; also its default when omitted.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "context",
+        "input",
+        "output",
+        "margin_percent"
+      ]
+    },
+    "Usage": {
+      "description": "Provider-reported token counts. Missing counts are null, not zero.",
+      "type": "object",
+      "properties": {
+        "cache_read_input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "cache_write_input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "total_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "cache_read_input_tokens",
+        "cache_write_input_tokens"
+      ]
+    }
+  }
+}

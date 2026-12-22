@@ -2,10 +2,22 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use schemars::{JsonSchema, schema_for};
+use schemars::{JsonSchema, generate::SchemaSettings, schema_for};
 use serde_json::Value;
 
 use crate::config::{Config, Profile};
+use crate::output::Report;
+
+/// Provider-reported token counts. Missing counts are null, not zero.
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+pub struct Usage {
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+    total_tokens: Option<i64>,
+    cache_read_input_tokens: Option<i64>,
+    cache_write_input_tokens: Option<i64>,
+}
 
 // Editor hints for the upstream types, not a second runtime parser. Keep these objects open.
 #[allow(dead_code)]
@@ -72,6 +84,13 @@ fn schemas() -> Result<Vec<(PathBuf, String)>> {
         ("profile", schema_for!(Profile)),
         ("provider", schema_for!(Provider)),
         ("prompt", schema_for!(String)),
+        (
+            "output",
+            SchemaSettings::default()
+                .for_serialize()
+                .into_generator()
+                .into_root_schema_for::<Report>(),
+        ),
     ]
     .into_iter()
     .map(|(name, schema)| {

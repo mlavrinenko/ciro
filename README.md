@@ -44,6 +44,20 @@ ciro reads the full UTF-8 input into memory and sends it before the question so 
 contasty --strip=none src/ | ciro --dry --stats savant 'Point me at all ugly things in this code base.'
 ```
 
-`--dry` checks the same prompt, piped context and limits as a live request, without loading API credentials or contacting a provider. It exits silently on success and returns a nonzero status on errors.
+`--dry` checks the same prompt, piped context and limits as a live request, without loading API credentials or contacting a provider. By default it exits silently on success and returns a nonzero status on errors.
 
 Add `--stats` to print an estimate to stderr, even without configured limits or when the request is too large. The estimate uses `o200k_base` for the system prompt, wrapped context and question. Input checks include `margin_percent`; the context check also reserves the requested output cap (`max_tokens`, defaulting to `limits.output`). If neither is set, only input counts toward the window. Provider token counts may differ.
+
+## Use JSON in scripts
+
+```sh
+git diff | ciro --json review@savant | jq -r '.text'
+ciro --dry --json brief 'Summarize this' < context.txt | jq '.estimate.budgeted_input_tokens'
+```
+
+`--json` writes one [JSON object](schemas/output.schema.json) followed by a newline to stdout on success. It changes ciro’s output, not the prompt or the provider’s response format. Both modes include `target`, `provider` and the configured `model`.
+
+- `type: "response"` includes the complete answer as a `text` string, `duration_ms` and token counts in `usage`. Unreported counts are `null`, not zero. ciro buffers the answer instead of printing each chunk.
+- `type: "dry_run"` includes `estimate` even without configured limits. `input_tokens` is the raw estimate, `budgeted_input_tokens` includes the margin, and `max_tokens` is the effective output cap (`null` if unset). `limits` contains the profile’s budgets.
+
+Request failures, including over-budget previews and blank, truncated or interrupted answers, produce no JSON. Check ciro’s exit status (use `set -o pipefail` in Bash pipelines). Errors and optional `--stats` stay on stderr. `--json` is for requests, not `--config-path` or `--check-config`.

@@ -1,20 +1,19 @@
 mod config;
 mod limits;
+mod output;
 #[cfg(test)]
 mod schema;
 
 use std::cell::LazyCell;
 use std::fs;
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use config::Config;
-use futures::TryStreamExt;
-use oi_kit_providers::base::MessageStream;
-use oi_kit_providers::conversation::{message::Message, token_usage::Usage};
+use oi_kit_providers::conversation::message::Message;
 use oi_kit_providers::model::ModelConfig;
 
 /// Send one completion request using piped stdin as context.
@@ -48,6 +47,10 @@ struct Cli {
     #[arg(long, conflicts_with = "check_config")]
     dry: bool,
 
+    /// Write one JSON object on success: the complete answer or a --dry estimate.
+    #[arg(long, conflicts_with = "check_config")]
+    json: bool,
+
     /// Print usage and elapsed time to stderr, or local token estimates with --dry.
     #[arg(long)]
     stats: bool,
@@ -78,11 +81,16 @@ async fn main() -> Result<()> {
     let mut model = profile.model.clone();
     set_cache_key(&mut model, system, &text);
     text.push_str(&question);
-    let preview = cli.dry && cli.stats;
-    if preview || profile.limits.requires_estimate() {
+    let output = output::Output {
+        target: &target,
+        profile,
+        json: cli.json,
+        stats: cli.stats,
+    };
+    if profile.limits.requires_estimate() || (cli.dry && (cli.stats || cli.json)) {
         let estimate = profile.limits.estimate(system, &text, model.max_tokens)?;
-        if preview {
-            eprintln!("Dry run: {target} ({})\n{estimate}", model.model_name);
+        if cli.dry {
+            return output.preview(estimate);
         }
         estimate.check()?;
     }
@@ -97,7 +105,7 @@ async fn main() -> Result<()> {
         .stream(&model, system, &messages, &[])
         .await
         .with_context(|| format!("failed to start request to provider '{}'", profile.provider))?;
-    write_response(stream, cli.stats, start).await
+    output.respond(stream, start).await
 }
 
 fn set_cache_key(model: &mut ModelConfig, system: &str, prefix: &str) {
@@ -117,64 +125,6 @@ fn set_cache_key(model: &mut ModelConfig, system: &str, prefix: &str) {
             *value = key.as_str().into();
         }
     }
-}
-
-async fn write_response(mut stream: MessageStream, show_stats: bool, start: Instant) -> Result<()> {
-    let mut stdout = io::stdout();
-    let mut usage = Usage::default();
-    let mut has_text = false;
-    let mut truncated = false;
-    while let Some((message, report)) = stream
-        .try_next()
-        .await
-        .context("failed to stream provider response")?
-    {
-        if let Some(report) = report {
-            usage = report.usage;
-        }
-        if let Some(message) = message {
-            truncated |= message.metadata.output_token_limit_reached;
-            let text = message.as_concat_text();
-            if !text.is_empty() {
-                stdout
-                    .write_all(text.as_bytes())
-                    .context("failed to write response to stdout")?;
-                stdout.flush().context("failed to flush stdout")?;
-                has_text |= !text.trim().is_empty();
-            }
-        }
-    }
-    if show_stats {
-        if has_text && stdout.is_terminal() && io::stderr().is_terminal() {
-            eprintln!();
-        }
-        eprintln!(
-            "{}  Duration: {:.2}s",
-            stats(usage),
-            start.elapsed().as_secs_f64()
-        );
-    }
-    ensure!(
-        !truncated,
-        "provider reached the output token limit; the answer is incomplete"
-    );
-    ensure!(has_text, "provider returned no text");
-    Ok(())
-}
-
-fn stats(usage: Usage) -> String {
-    let count = |value: Option<i64>| value.map_or_else(|| "n/a".into(), |n| n.to_string());
-    let cached = match (usage.cache_read_input_tokens, usage.input_tokens) {
-        (Some(cached), Some(total)) if total > 0 && (0..=total).contains(&cached) => {
-            format!("{cached} ({:.1}%)", 100.0 * cached as f64 / total as f64)
-        }
-        (cached, _) => count(cached),
-    };
-    format!(
-        "Input: {}  Cached: {cached}  Output: {}",
-        count(usage.input_tokens),
-        count(usage.output_tokens)
-    )
 }
 
 fn read_file(path: &Path) -> Result<String> {
