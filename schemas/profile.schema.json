@@ -77,16 +77,20 @@
           "type": "object",
           "properties": {
             "max_tokens": {
+              "description": "Requested output cap in tokens. Defaults to limits.output when set.",
               "type": [
                 "integer",
                 "null"
               ],
-              "format": "int32"
+              "format": "int32",
+              "minimum": 1
             },
             "model_name": {
+              "description": "Model identifier to send with the request.",
               "type": "string"
             },
             "request_params": {
+              "description": "Provider-specific parameters. Use \"{cache_key}\" for the stable prefix digest.",
               "type": [
                 "object",
                 "null"
@@ -94,6 +98,7 @@
               "additionalProperties": true
             },
             "temperature": {
+              "description": "Sampling temperature, if supported by the model.",
               "type": [
                 "number",
                 "null"
@@ -101,10 +106,8 @@
               "format": "float"
             },
             "toolshim": {
-              "type": [
-                "boolean",
-                "null"
-              ]
+              "type": "boolean",
+              "default": false
             }
           },
           "required": [

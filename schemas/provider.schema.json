@@ -5,35 +5,43 @@
   "properties": {
     "api_key_env": {
       "description": "Environment variable containing the credential, not the credential itself.",
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": "string",
+      "default": ""
     },
     "base_url": {
+      "description": "API base URL, including any API path prefix.",
       "type": "string"
     },
     "display_name": {
+      "description": "Human-readable provider name.",
       "type": "string"
     },
+    "dynamic_models": {
+      "description": "Use the static models list instead of discovery when false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "engine": {
-      "description": "Declarative provider engine supported by oi-kit-providers.",
+      "description": "openai, anthropic or ollama. Each also accepts the _compatible suffix.",
       "type": "string"
     },
     "models": {
+      "description": "Static model definitions. May be empty unless dynamic_models is false.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/ProviderModel"
       }
     },
     "name": {
+      "description": "Provider identifier used by the upstream client.",
       "type": "string"
     },
     "requires_auth": {
-      "type": [
-        "boolean",
-        "null"
-      ]
+      "description": "Fail if the configured credential environment variable is missing.",
+      "type": "boolean",
+      "default": true
     }
   },
   "required": [
@@ -48,9 +56,11 @@
       "type": "object",
       "properties": {
         "name": {
+          "description": "Model identifier as accepted by the provider.",
           "type": "string"
         },
         "request_params": {
+          "description": "Provider-specific parameters for this model.",
           "type": [
             "object",
             "null"

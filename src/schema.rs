@@ -1,5 +1,7 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
 use schemars::{JsonSchema, schema_for};
 use serde_json::Value;
 
@@ -9,21 +11,36 @@ use crate::config::{Config, Profile};
 #[allow(dead_code)]
 #[derive(JsonSchema)]
 pub struct Provider {
+    /// Provider identifier used by the upstream client.
     name: String,
-    /// Declarative provider engine supported by oi-kit-providers.
+    /// openai, anthropic or ollama. Each also accepts the _compatible suffix.
     engine: String,
+    /// Human-readable provider name.
     display_name: String,
+    /// API base URL, including any API path prefix.
     base_url: String,
     /// Environment variable containing the credential, not the credential itself.
-    api_key_env: Option<String>,
-    requires_auth: Option<bool>,
+    #[serde(default)]
+    api_key_env: String,
+    /// Fail if the configured credential environment variable is missing.
+    #[serde(default = "default_requires_auth")]
+    requires_auth: bool,
+    /// Use the static models list instead of discovery when false.
+    dynamic_models: Option<bool>,
+    /// Static model definitions. May be empty unless dynamic_models is false.
     models: Vec<ProviderModel>,
+}
+
+fn default_requires_auth() -> bool {
+    true
 }
 
 #[allow(dead_code)]
 #[derive(JsonSchema)]
 struct ProviderModel {
+    /// Model identifier as accepted by the provider.
     name: String,
+    /// Provider-specific parameters for this model.
     request_params: Option<serde_json::Map<String, Value>>,
 }
 
@@ -33,15 +50,23 @@ struct ProviderModel {
 pub enum Model {
     Name(String),
     Config {
+        /// Model identifier to send with the request.
         model_name: String,
+        /// Requested output cap in tokens. Defaults to limits.output when set.
+        #[schemars(range(min = 1))]
         max_tokens: Option<i32>,
+        /// Sampling temperature, if supported by the model.
         temperature: Option<f32>,
-        toolshim: Option<bool>,
+        #[serde(default)]
+        toolshim: bool,
+        /// Provider-specific parameters. Use "{cache_key}" for the stable prefix digest.
         request_params: Option<serde_json::Map<String, Value>>,
     },
 }
 
-fn schemas() -> impl Iterator<Item = (String, String)> {
+const SCHEMAS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schemas");
+
+fn schemas() -> Result<Vec<(PathBuf, String)>> {
     [
         ("config", schema_for!(Config)),
         ("profile", schema_for!(Profile)),
@@ -50,29 +75,36 @@ fn schemas() -> impl Iterator<Item = (String, String)> {
     ]
     .into_iter()
     .map(|(name, schema)| {
-        (
-            format!("schemas/{name}.schema.json"),
-            serde_json::to_string_pretty(&schema).unwrap() + "\n",
-        )
+        Ok((
+            Path::new(SCHEMAS).join(format!("{name}.schema.json")),
+            serde_json::to_string_pretty(&schema)? + "\n",
+        ))
     })
+    .collect()
 }
 
 #[test]
 #[ignore = "updates the checked-in schemas"]
-fn generate() {
-    for (path, contents) in schemas() {
-        fs::write(path, contents).unwrap();
+fn generate() -> Result<()> {
+    fs::create_dir_all(SCHEMAS).with_context(|| format!("failed to create {SCHEMAS}"))?;
+    for (path, contents) in schemas()? {
+        fs::write(&path, contents)
+            .with_context(|| format!("failed to write {}", path.display()))?;
     }
+    Ok(())
 }
 
 #[test]
-fn up_to_date() {
-    for (path, contents) in schemas() {
-        let actual = fs::read_to_string(&path).unwrap();
+fn up_to_date() -> Result<()> {
+    for (path, contents) in schemas()? {
+        let actual = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read {}; run just schemas", path.display()))?;
         assert_eq!(
             actual.replace("\r\n", "\n"),
             contents,
-            "{path} is stale; run just schemas"
+            "{} is stale; run just schemas",
+            path.display()
         );
     }
+    Ok(())
 }
