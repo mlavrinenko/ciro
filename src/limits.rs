@@ -90,6 +90,19 @@ mod tests {
     }
 
     #[test]
+    fn either_budget_alone_limits_input() {
+        for (input, context) in [(Some(2), None), (None, Some(2))] {
+            let limits = Limits {
+                input,
+                context,
+                ..Default::default()
+            };
+            limits.check_input("hello", "world", None).unwrap();
+            assert!(limits.check_input("hello there", "world", None).is_err());
+        }
+    }
+
+    #[test]
     fn output_only_preserves_smaller_caps_and_skips_input_checks() {
         let limits = Limits {
             output: Some(10),

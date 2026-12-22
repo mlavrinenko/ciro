@@ -7,16 +7,39 @@ use tiny_http::{Header, Response, Server};
 
 fn ciro() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ciro"));
-    cmd.env_remove("SUBQ_API_KEY").env_remove("CIRO_CONFIG");
+    cmd.env_remove("SUBQ_API_KEY")
+        .env_remove("CIRO_CONFIG")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     cmd
+}
+
+const EXAMPLE: &str = include_str!("../examples/subq.yaml");
+
+fn fails(cmd: &mut Command, expected: &str) {
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && output.stdout.is_empty(),
+        "{output:?}"
+    );
+    assert!(
+        stderr.contains(expected),
+        "expected {expected:?} in {stderr:?}"
+    );
 }
 
 #[test]
 fn config_path_needs_no_config() {
     let root = std::env::current_dir().unwrap().join("missing-config-dir");
-    let output = ciro()
+    let isolated = || {
+        let mut cmd = ciro();
+        cmd.env("HOME", &root).env("XDG_CONFIG_HOME", &root);
+        cmd
+    };
+    let output = isolated()
         .env("CIRO_CONFIG", "invalid")
-        .env("XDG_CONFIG_HOME", &root)
         .arg("--config-path")
         .output()
         .unwrap();
@@ -26,31 +49,40 @@ fn config_path_needs_no_config() {
     assert!(path.is_absolute() && path.ends_with("ciro/config.yaml"));
     #[cfg(target_os = "linux")]
     assert_eq!(path, root.join("ciro/config.yaml"));
+    #[cfg(unix)]
+    fails(isolated().arg("--check-config"), path.to_str().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_config_is_not_treated_as_missing() {
+    use std::os::unix::ffi::OsStrExt;
+    fails(
+        ciro()
+            .env("CIRO_CONFIG", std::ffi::OsStr::from_bytes(b"\xff"))
+            .arg("--check-config"),
+        "invalid CIRO_CONFIG",
+    );
 }
 
 #[test]
 fn oversized_requests_fail_before_resolving_credentials() {
-    let example = include_str!("../examples/subq.yaml");
     for (yaml, expected) in [
-        (example.replace("input: 3872000", "input: 1"), "input limit"),
+        (EXAMPLE.replace("input: 3872000", "input: 1"), "input limit"),
         (
-            example.replace("context: 4194304", "context: 128001"),
+            EXAMPLE.replace("context: 4194304", "context: 128001"),
             "context window",
         ),
         (
-            example.replace("max_tokens: 1024", "max_tokens: 128001"),
+            EXAMPLE.replace("max_tokens: 1024", "max_tokens: 128001"),
             "output limit",
         ),
     ] {
-        let output = ciro()
-            .env("CIRO_CONFIG", yaml)
-            .args(["savant", "This is longer than one token"])
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains(expected),
-            "{output:?}"
+        fails(
+            ciro()
+                .env("CIRO_CONFIG", yaml)
+                .args(["savant", "This is longer than one token"]),
+            expected,
         );
     }
 }
@@ -68,60 +100,77 @@ fn file_wins_over_environment_without_credentials() {
 
 #[test]
 fn invalid_explicit_sources_never_fall_back() {
-    let valid = include_str!("../examples/subq.yaml");
-    for (yaml, expected) in [
+    for (from, to, expected) in [
+        ("provider: subq", "provider: unknown", "unknown provider"),
+        ("engine: openai", "engine: nonexistent", "invalid provider"),
+        ("provider: subq", "typo: subq", "typo"),
+        ("model_name: *savant", "typo: *savant", "model_name"),
+        ("model_name: *savant", "model_name: ' '", "empty model"),
+        ("brief:", "bad@name:", "invalid profile name"),
+        ("review:", "' ':", "invalid prompt name"),
         (
-            valid.replace("provider: subq", "provider: unknown"),
-            "unknown provider",
+            "input: 3872000",
+            "input: 0",
+            "token limits must be positive",
         ),
         (
-            valid.replace("engine: openai", "engine: nonexistent"),
-            "invalid provider",
+            "max_tokens: 1024",
+            "max_tokens: 0",
+            "max_tokens must be positive",
         ),
-        (valid.replace("provider: subq", "typo: subq"), "typo"),
-        (
-            valid.replace("model_name: *savant", "typo: *savant"),
-            "model_name",
-        ),
+        ("context: 4194304", "context: 128000", "leave input space"),
     ] {
-        let output = ciro()
-            .env("CIRO_CONFIG", yaml)
-            .arg("--check-config")
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains(expected),
-            "{output:?}"
+        fails(
+            ciro()
+                .env("CIRO_CONFIG", EXAMPLE.replace(from, to))
+                .arg("--check-config"),
+            expected,
         );
     }
-    let output = ciro()
-        .env("CIRO_CONFIG", valid)
-        .args(["--config", "nonexistent.yaml", "--check-config"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("nonexistent.yaml"));
+    for (yaml, expected) in [
+        ("{providers: {}, profiles: {}}", "no profiles configured"),
+        (
+            "{providers: {}, profiles: {p: {provider: x, model: 1}}}",
+            "invalid type",
+        ),
+    ] {
+        fails(
+            ciro().env("CIRO_CONFIG", yaml).arg("--check-config"),
+            expected,
+        );
+    }
+    for file in ["nonexistent.yaml", "Cargo.toml"] {
+        fails(
+            ciro()
+                .env("CIRO_CONFIG", EXAMPLE)
+                .args(["--config", file, "--check-config"]),
+            file,
+        );
+    }
 }
 
 #[test]
-fn requires_instructions_and_unambiguous_question() {
-    for args in [
-        vec!["savant"],
-        vec!["savant", "question", "-f", "src/main.rs"],
-        vec!["missing@savant"],
+fn request_errors_identify_the_failing_stage() {
+    for (args, expected) in [
+        (&["savant"][..], "provide a question"),
+        (&["review@savant"], "pipe context"),
+        (
+            &["savant", "question", "-f", "src/main.rs"],
+            "cannot be used",
+        ),
+        (
+            &["savant", "-f", "missing.txt"],
+            "failed to read missing.txt",
+        ),
+        (&["missing@savant"], "unknown prompt 'missing'"),
+        (&["missing"], "unknown profile 'missing'"),
+        (&["savant", "question"], "failed to load provider 'subq'"),
     ] {
-        let output = ciro()
-            .env("CIRO_CONFIG", include_str!("../examples/subq.yaml"))
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("SUBQ_API_KEY"));
+        fails(ciro().env("CIRO_CONFIG", EXAMPLE).args(args), expected);
     }
 }
 
-fn exchange(args: &[&str], context: &str, events: &[Value]) -> (Value, Output) {
+fn exchange(cmd: &mut Command, context: &str, events: &[Value]) -> (Value, Output) {
     let server = Server::http("127.0.0.1:0").unwrap();
     let config = json!({
         "providers": {"local": {
@@ -129,27 +178,23 @@ fn exchange(args: &[&str], context: &str, events: &[Value]) -> (Value, Output) {
             "base_url": format!("http://{}/v1", server.server_addr()),
             "models": [], "requires_auth": false, "future_field": true
         }},
-        "profiles": {"p": {"provider": "local", "model": {
-            "model_name": "example", "max_tokens": 512, "future_field": true,
-            "request_params": {"custom_key": "{cache_key}", "fixed": "literal"}
-        }}},
+        "profiles": {
+            "plain": {"provider": "local", "model": "example"},
+            "p": {"provider": "local", "model": {
+                "model_name": "example", "max_tokens": 512, "future_field": true,
+                "request_params": {"custom_key": "{cache_key}", "fixed": "literal"}
+            }}
+        },
         "prompts": {"review": "Review the code."}
     });
-    let mut child = ciro()
+    let mut child = cmd
         .env("CIRO_CONFIG", config.to_string())
         .env("NO_PROXY", "*")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(context.as_bytes())
-        .unwrap();
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(context.as_bytes()).unwrap();
+    }
     let Some(mut req) = server.recv_timeout(Duration::from_secs(10)).unwrap() else {
         let _ = child.kill();
         panic!("no local request: {:?}", child.wait_with_output().unwrap());
@@ -171,7 +216,7 @@ fn exchange(args: &[&str], context: &str, events: &[Value]) -> (Value, Output) {
 fn empty_and_truncated_streams_fail_but_report_usage() {
     for (reason, error) in [("stop", "no text"), ("length", "token limit")] {
         let (_, output) = exchange(
-            &["--stats", "p", "question"],
+            ciro().args(["--stats", "p", "question"]),
             "",
             &[
                 json!({"model":"example", "choices":[{"index":0,"delta":{},"finish_reason":reason}]}),
@@ -182,13 +227,16 @@ fn empty_and_truncated_streams_fail_but_report_usage() {
         assert!(output.stdout.is_empty());
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains(error), "{stderr}");
-        assert!(stderr.contains("Cached: 0 (0.0%)"), "{stderr}");
+        assert!(
+            stderr.starts_with("Input: 12  Cached: 0 (0.0%)"),
+            "{stderr}"
+        );
     }
 }
 
 fn request(args: &[&str], context: &str, usage: Value) -> (Value, String) {
     let (body, output) = exchange(
-        args,
+        ciro().args(args),
         context,
         &[
             json!({"choices":[{"index":0,"delta":{"content":"O"}}]}),
@@ -199,6 +247,50 @@ fn request(args: &[&str], context: &str, usage: Value) -> (Value, String) {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"OK");
     (body, String::from_utf8(output.stderr).unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_skips_stdin_and_separates_stats_from_answer() {
+    use std::io::{BufRead, BufReader};
+    let events = [json!({"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]})];
+    for redirect in [false, true] {
+        let tty = nix::pty::openpty(None, None).unwrap();
+        let stdout = if redirect {
+            Stdio::piped()
+        } else {
+            tty.slave.try_clone().unwrap().into()
+        };
+        let (_, output) = exchange(
+            ciro()
+                .args(["--stats", "plain", "question"])
+                .stdin(tty.slave.try_clone().unwrap())
+                .stdout(stdout)
+                .stderr(tty.slave),
+            "",
+            &events,
+        );
+        assert!(output.status.success());
+        let mut lines = BufReader::new(std::fs::File::from(tty.master)).lines();
+        if redirect {
+            assert_eq!(output.stdout, b"OK");
+        } else {
+            assert_eq!(lines.next().unwrap().unwrap(), "OK");
+        }
+        assert!(lines.next().unwrap().unwrap().starts_with("Input:"));
+    }
+}
+
+#[test]
+fn zero_input_has_no_cache_percentage() {
+    let usage = json!({"prompt_tokens":0, "completion_tokens":1, "prompt_tokens_details":{"cached_tokens":0}});
+    let (body, stats) = request(&["--stats", "plain", "question"], "  ", usage);
+    assert_eq!(body["model"], "example");
+    assert_eq!(body["messages"][1]["content"], "question");
+    assert!(
+        stats.starts_with("Input: 0  Cached: 0  Output: 1"),
+        "{stats}"
+    );
 }
 
 #[test]

@@ -1,8 +1,9 @@
 set quiet
+set shell := ["bash", "-c", '''
+    log=$(bash -euc "$0" 2>&1) || { status=$?; printf '%s\n' "$log" >&2; exit "$status"; }
+''']
 
-[doc("List available recipes")]
-default:
-    @just --list
+default: check
 
 [doc("Check the fast stage before starting the slow stage")]
 check: fast && slow
@@ -17,7 +18,7 @@ workflow-check:
 
 [doc("Run lint, offline tests and the Nix build in parallel")]
 [parallel]
-slow: lint test nix-check
+slow: lint coverage nix-check
 
 [doc("Check Rust formatting")]
 rustfmt-check:
@@ -34,19 +35,30 @@ fmt:
 
 [doc("Lint all Rust targets")]
 lint:
-    cargo clippy --locked --all-targets -- -D warnings
+    cargo clippy --quiet --locked --all-targets -- -D warnings
 
 [doc("Run offline tests including schema freshness")]
 test:
-    cargo test --locked
+    cargo test --quiet --locked
+
+coverage:
+    cargo llvm-cov --quiet --locked --ignore-filename-regex 'src/schema\.rs$' \
+        --show-missing-lines --fail-under-lines 100 --fail-under-functions 100
+
+audit:
+    cargo audit
+
+mutants:
+    mkdir -p target
+    TMPDIR="$PWD/target" cargo mutants --output target --cargo-arg=--locked
 
 [doc("Regenerate the checked-in JSON schemas")]
 schemas:
-    cargo test --locked --bin ciro schema::generate -- --ignored --exact
+    cargo test --quiet --locked --bin ciro schema::generate -- --ignored --exact
 
 [doc("Build the optimized binary")]
 build:
-    cargo build --locked --release
+    cargo build --quiet --locked --release
 
 [doc("Build and test the Nix package, then smoke-test the installed CLI offline")]
 nix-check:
@@ -59,11 +71,8 @@ smoke:
     cargo run --locked --quiet -- --config examples/subq.yaml --stats brief 'Reply with just the word OK.'
 
 [doc("Send two paid SubQ questions about the same ciro source bundle and compare cache stats")]
-[script("bash")]
 cache-test:
-    set -euo pipefail
-    context=$(contasty --strip none src/)
-    for question in 'What does ciro do? Answer in one sentence.' 'Which hash function does ciro use? Answer with its name only.'; do
-        cargo run --locked --quiet -- --config examples/subq.yaml --stats brief "$question" <<< "$context"
-        echo
+    context=$(contasty --strip none src/); \
+    for question in 'What does ciro do? Answer in one sentence.' 'Which hash function does ciro use? Answer with its name only.'; do \
+        cargo run --locked --quiet -- --config examples/subq.yaml --stats brief "$question" <<< "$context"; \
     done

@@ -3,12 +3,14 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    - cron: '17 6 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
@@ -20,10 +22,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3.25.0
+      - name: Audit Rust dependencies
+        run: nix develop --command just audit
       - name: Run just check
+        if: github.event_name != 'schedule'
         run: nix develop --command just check
 
   native:
+    if: github.event_name != 'schedule'
     name: Native (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
