@@ -41,8 +41,10 @@ lint:
 test:
     cargo test --quiet --locked
 
+[doc("Require 100% line and function coverage of the CLI")]
 coverage:
-    cargo llvm-cov --quiet --locked --ignore-filename-regex 'src/schema\.rs$' \
+    # Compiler wrappers can remap source paths and break coverage filtering.
+    env -u RUSTC_WRAPPER cargo llvm-cov --quiet --locked --ignore-filename-regex 'src/schema\.rs$' \
         --show-missing-lines --fail-under-lines 100 --fail-under-functions 100
 
 audit:
