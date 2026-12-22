@@ -3,7 +3,7 @@ Context in, response out. [Example config](examples/subq.yaml) · [Config schema
 
 ## Try it
 ```bash
-cargo install --locked --git https://github.com/mlavrinenko/ciro ciro
+cargo install --locked ciro
 source <(CIRO_COMPLETE=bash ciro)  # optional
 export CIRO_CONFIG="$(cat examples/subq.yaml)"  # from a ciro checkout
 git diff | ciro dry savant -p review
