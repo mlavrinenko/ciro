@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Provider",
+  "type": "object",
+  "properties": {
+    "api_key_env": {
+      "description": "Environment variable containing the credential, not the credential itself.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "base_url": {
+      "type": "string"
+    },
+    "display_name": {
+      "type": "string"
+    },
+    "engine": {
+      "description": "Declarative provider engine supported by oi-kit-providers.",
+      "type": "string"
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProviderModel"
+      }
+    },
+    "name": {
+      "type": "string"
+    },
+    "requires_auth": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "name",
+    "engine",
+    "display_name",
+    "base_url",
+    "models"
+  ],
+  "$defs": {
+    "ProviderModel": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "request_params": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  }
+}

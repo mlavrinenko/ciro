@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../schemas/config.schema.json
+providers:
+  subq:
+    name: subq
+    display_name: SubQ
+    engine: openai
+    base_url: https://api.subq.ai/v1
+    api_key_env: SUBQ_API_KEY
+    models:
+      - name: &savant subq-savant-1.5
+
+profiles:
+  savant:
+    provider: subq
+    model:
+      model_name: *savant
+      request_params: &params
+        prompt_cache_key: "{cache_key}"
+  brief:
+    provider: subq
+    model:
+      model_name: *savant
+      max_tokens: 1024
+      request_params:
+        <<: *params
+        reasoning_effort: low
+
+prompts:
+  review: |
+    Review the supplied code for correctness and maintainability.
+    Cite the file and function for each finding. Prioritize concrete bugs.

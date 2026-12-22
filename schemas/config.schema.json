@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Config",
+  "description": "One self-contained ciro configuration, in YAML or JSON.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "profiles": {
+      "description": "The targets available as `ciro PROFILE`.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Profile"
+      }
+    },
+    "prompts": {
+      "description": "System prompt overrides selected with `ciro PROMPT@PROFILE`.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {}
+    },
+    "providers": {
+      "description": "Named Goose declarative provider definitions.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Provider"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "providers",
+    "profiles"
+  ],
+  "$defs": {
+    "Model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "max_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            },
+            "model_name": {
+              "type": "string"
+            },
+            "request_params": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": true
+            },
+            "temperature": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "toolshim": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "model_name"
+          ]
+        }
+      ]
+    },
+    "Profile": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "Model name or upstream ModelConfig. A request_params value of \"{cache_key}\" uses the stable prefix digest.",
+          "$ref": "#/$defs/Model"
+        },
+        "provider": {
+          "description": "A key in providers.",
+          "type": "string"
+        },
+        "system": {
+          "description": "Default system prompt, replaced by a named prompt when supplied.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model"
+      ]
+    },
+    "Provider": {
+      "type": "object",
+      "properties": {
+        "api_key_env": {
+          "description": "Environment variable containing the credential, not the credential itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "engine": {
+          "description": "Declarative provider engine supported by oi-kit-providers.",
+          "type": "string"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderModel"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "requires_auth": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "engine",
+        "display_name",
+        "base_url",
+        "models"
+      ]
+    },
+    "ProviderModel": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "request_params": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  }
+}

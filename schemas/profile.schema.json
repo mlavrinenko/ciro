@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Profile",
+  "type": "object",
+  "properties": {
+    "model": {
+      "description": "Model name or upstream ModelConfig. A request_params value of \"{cache_key}\" uses the stable prefix digest.",
+      "$ref": "#/$defs/Model"
+    },
+    "provider": {
+      "description": "A key in providers.",
+      "type": "string"
+    },
+    "system": {
+      "description": "Default system prompt, replaced by a named prompt when supplied.",
+      "type": "string",
+      "default": ""
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "provider",
+    "model"
+  ],
+  "$defs": {
+    "Model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "max_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            },
+            "model_name": {
+              "type": "string"
+            },
+            "request_params": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": true
+            },
+            "temperature": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "toolshim": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "model_name"
+          ]
+        }
+      ]
+    }
+  }
+}

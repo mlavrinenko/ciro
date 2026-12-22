@@ -1,115 +1,156 @@
+mod config;
+#[cfg(test)]
+mod schema;
+
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
+use config::Config;
 use futures::TryStreamExt;
-use oi_kit_providers::base::{MessageStream, Provider};
-use oi_kit_providers::conversation::message::Message;
-use oi_kit_providers::declarative::{EnvKeyResolver, from_json};
+use oi_kit_providers::base::MessageStream;
+use oi_kit_providers::conversation::{message::Message, token_usage::Usage};
 use oi_kit_providers::model::ModelConfig;
-use serde::Deserialize;
 
 /// Send one completion request using piped stdin as context.
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
-    /// Target as `[prompt@]profile`.
-    #[arg(value_name = "TARGET")]
-    target: String,
+    /// Target as [prompt@]profile.
+    #[arg(required_unless_present = "check_config")]
+    target: Option<String>,
 
-    /// Prompt text, or a path to a file containing the prompt.
-    prompt: String,
-}
+    /// Literal question. Optional with a system prompt and piped context.
+    question: Option<String>,
 
-#[derive(Deserialize)]
-struct Profile {
-    provider: String,
-    model: String,
-    system: Option<String>,
+    /// Read the question from a UTF-8 file instead.
+    #[arg(short = 'f', long, value_name = "PATH", conflicts_with = "question")]
+    prompt_file: Option<PathBuf>,
+
+    /// Read only this YAML or JSON config, overriding CIRO_CONFIG and user config.
+    #[arg(short, long, value_name = "PATH")]
+    config: Option<PathBuf>,
+
+    /// Validate the configuration offline and exit.
+    #[arg(long, conflicts_with_all = ["target", "question", "prompt_file", "stats"])]
+    check_config: bool,
+
+    /// Print reported token usage and elapsed time to stderr.
+    #[arg(long)]
+    stats: bool,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let Cli { target, prompt } = Cli::parse();
-    let config_dir = config_dir()?;
-    let (prompt_name, profile_name) = match target.split_once('@') {
-        Some((prompt, profile)) => (Some(prompt), profile),
-        None => (None, target.as_str()),
+    let cli = Cli::parse();
+    let config = Config::load(cli.config)?;
+    let Some(target) = cli.target else {
+        return Ok(());
     };
-    ensure!(!profile_name.is_empty(), "profile name must not be empty");
-    ensure!(prompt_name != Some(""), "prompt name must not be empty");
-
-    let profile = load_profile(&config_dir, profile_name)?;
-    let provider = load_provider(&config_dir, &profile.provider)?;
-    let model = ModelConfig::new(&profile.model);
-    let system = match prompt_name {
-        Some(name) => load_prompt(&config_dir, name)?,
-        None => profile.system.unwrap_or_default(),
+    let (model, system, provider_name) = config.resolve(&target)?;
+    let question = match cli.prompt_file {
+        Some(path) => read_file(&path)?.trim_end().to_owned(),
+        None => cli.question.unwrap_or_default(),
     };
+    ensure!(
+        !question.trim().is_empty() || !system.trim().is_empty(),
+        "provide a question, --prompt-file, or a system prompt"
+    );
+    let provider = config.provider(provider_name)?;
     let context = read_context()?;
-    let prompt = match Path::new(&prompt).is_file() {
-        true => read_file(Path::new(&prompt))?.trim_end().to_owned(),
-        false => prompt,
-    };
-    let user_text = build_user_message(&prompt, &context);
-    let messages = [Message::user().with_text(user_text)];
+    let mut model = model.clone();
+    let text = user_message(&mut model, system, &context, &question);
+    ensure!(
+        !text.trim().is_empty(),
+        "provide a question or pipe context on stdin"
+    );
+    let messages = [Message::user().with_text(text)];
 
-    let stream = provider.stream(&model, &system, &messages, &[]).await?;
-    write_response(stream).await?;
-
-    Ok(())
+    let start = Instant::now();
+    let stream = provider.stream(&model, system, &messages, &[]).await?;
+    write_response(stream, cli.stats, start).await
 }
 
-async fn write_response(mut stream: MessageStream) -> Result<()> {
-    let mut stdout = io::stdout().lock();
-    while let Some((message, _usage)) = stream.try_next().await? {
-        if let Some(message) = message {
-            write_message(&mut stdout, &message)?;
+fn user_message(model: &mut ModelConfig, system: &str, context: &str, question: &str) -> String {
+    let mut prefix = if context.trim().is_empty() {
+        String::new()
+    } else {
+        format!("<context>\n{context}\n</context>\n\n")
+    };
+    if let Some(params) = &mut model.request_params {
+        for value in params
+            .values_mut()
+            .filter(|v| v.as_str() == Some("{cache_key}"))
+        {
+            let mut hash = blake3::Hasher::new();
+            for part in [model.model_name.as_str(), system, &prefix] {
+                hash.update(&(part.len() as u64).to_le_bytes());
+                hash.update(part.as_bytes());
+            }
+            *value = hash.finalize().to_hex().to_string().into();
         }
     }
-    Ok(())
+    prefix.push_str(question);
+    prefix
 }
 
-fn write_message(stdout: &mut impl Write, message: &Message) -> Result<()> {
-    let text = message.as_concat_text();
-    if text.is_empty() {
-        return Ok(());
+async fn write_response(mut stream: MessageStream, show_stats: bool, start: Instant) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    let mut usage = Usage::default();
+    let mut wrote_text = false;
+    let mut truncated = false;
+    while let Some((message, report)) = stream.try_next().await? {
+        if let Some(report) = report {
+            usage = report.usage;
+        }
+        if let Some(message) = message {
+            truncated |= message.metadata.output_token_limit_reached;
+            let text = message.as_concat_text();
+            if !text.is_empty() {
+                stdout.write_all(text.as_bytes())?;
+                stdout.flush()?;
+                wrote_text = true;
+            }
+        }
     }
-    stdout.write_all(text.as_bytes())?;
-    stdout.flush()?;
+    if show_stats {
+        if wrote_text && stdout.is_terminal() && io::stderr().is_terminal() {
+            eprintln!();
+        }
+        eprintln!(
+            "{}  Duration: {:.2}s",
+            stats(usage),
+            start.elapsed().as_secs_f64()
+        );
+    }
+    ensure!(
+        !truncated,
+        "provider reached the output token limit; the answer is incomplete"
+    );
+    ensure!(wrote_text, "provider returned no text");
     Ok(())
 }
 
-fn config_dir() -> Result<PathBuf> {
-    Ok(dirs::config_dir()
-        .context("could not resolve user config directory")?
-        .join("ciro"))
-}
-
-fn config_path(config_dir: &Path, kind: &str, name: &str, ext: &str) -> PathBuf {
-    config_dir.join(kind).join(format!("{name}.{ext}"))
+fn stats(usage: Usage) -> String {
+    let count = |value: Option<i64>| value.map_or_else(|| "n/a".into(), |n| n.to_string());
+    let cached = match (usage.cache_read_input_tokens, usage.input_tokens) {
+        (Some(cached), Some(total)) if total > 0 => {
+            format!("{cached} ({:.1}%)", 100.0 * cached as f64 / total as f64)
+        }
+        (cached, _) => count(cached),
+    };
+    format!(
+        "Input: {}  Cached: {cached}  Output: {}",
+        count(usage.input_tokens),
+        count(usage.output_tokens)
+    )
 }
 
 fn read_file(path: &Path) -> Result<String> {
     fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))
-}
-
-fn load_profile(config_dir: &Path, name: &str) -> Result<Profile> {
-    let path = config_path(config_dir, "profile", name, "json");
-    serde_json::from_str(&read_file(&path)?)
-        .with_context(|| format!("failed to parse {}", path.display()))
-}
-
-fn load_prompt(config_dir: &Path, name: &str) -> Result<String> {
-    read_file(&config_path(config_dir, "prompts", name, "md"))
-}
-
-fn load_provider(config_dir: &Path, name: &str) -> Result<Box<dyn Provider>> {
-    let path = config_path(config_dir, "providers", name, "json");
-    from_json(&read_file(&path)?, None, EnvKeyResolver)
-        .with_context(|| format!("failed to load provider {}", path.display()))
 }
 
 fn read_context() -> Result<String> {
@@ -118,11 +159,4 @@ fn read_context() -> Result<String> {
         return Ok(String::new());
     }
     io::read_to_string(stdin.lock()).context("failed to read stdin")
-}
-
-fn build_user_message(prompt: &str, context: &str) -> String {
-    match context.trim() {
-        "" => prompt.to_owned(),
-        context => format!("{prompt}\n\n<context>\n{context}\n</context>"),
-    }
 }
