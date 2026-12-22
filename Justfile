@@ -1,3 +1,5 @@
+set quiet
+
 [doc("List available recipes")]
 default:
     @just --list
@@ -7,7 +9,11 @@ check: fast && slow
 
 [doc("Check formatting in parallel")]
 [parallel]
-fast: rustfmt-check nixfmt-check
+fast: rustfmt-check nixfmt-check workflow-check
+
+[doc("Lint GitHub Actions workflows")]
+workflow-check:
+    actionlint
 
 [doc("Run lint, offline tests and the Nix build in parallel")]
 [parallel]
@@ -42,9 +48,11 @@ schemas:
 build:
     cargo build --locked --release
 
-[doc("Check the flake and build the native package")]
+[doc("Build and test the Nix package, then smoke-test the installed CLI offline")]
 nix-check:
     nix flake check --no-write-lock-file
+    nix run --no-write-lock-file . -- --version
+    nix run --no-write-lock-file . -- --config examples/subq.yaml --check-config
 
 [doc("Send one short paid request to SubQ with SUBQ_API_KEY")]
 smoke:
@@ -54,7 +62,7 @@ smoke:
 [script("bash")]
 cache-test:
     set -euo pipefail
-    context=$(contasty --strip none src.rs config.rs schema.rs)
+    context=$(contasty --strip none src/)
     for question in 'What does ciro do? Answer in one sentence.' 'Which hash function does ciro use? Answer with its name only.'; do
         cargo run --locked --quiet -- --config examples/subq.yaml --stats brief "$question" <<< "$context"
         echo

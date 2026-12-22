@@ -9,7 +9,6 @@
       systems = [
         "aarch64-darwin"
         "aarch64-linux"
-
         "x86_64-linux"
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
@@ -25,9 +24,7 @@
             fileset = pkgs.lib.fileset.unions [
               ./Cargo.toml
               ./Cargo.lock
-              ./src.rs
-              ./config.rs
-              ./schema.rs
+              ./src
               ./schemas
               ./examples
               ./tests
@@ -60,6 +57,7 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           nativeBuildInputs = with pkgs; [
+            actionlint
             cargo
             clippy
             cmake

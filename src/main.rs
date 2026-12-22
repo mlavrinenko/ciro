@@ -1,4 +1,5 @@
 mod config;
+mod limits;
 #[cfg(test)]
 mod schema;
 
@@ -20,7 +21,7 @@ use oi_kit_providers::model::ModelConfig;
 #[command(version, about)]
 struct Cli {
     /// Target as [prompt@]profile.
-    #[arg(required_unless_present = "check_config")]
+    #[arg(required_unless_present_any = ["check_config", "config_path"])]
     target: Option<String>,
 
     /// Literal question. Optional with a system prompt and piped context.
@@ -34,6 +35,10 @@ struct Cli {
     #[arg(short, long, value_name = "PATH")]
     config: Option<PathBuf>,
 
+    /// Print the default user config path without reading the file.
+    #[arg(long, exclusive = true)]
+    config_path: bool,
+
     /// Validate the configuration offline and exit.
     #[arg(long, conflicts_with_all = ["target", "question", "prompt_file", "stats"])]
     check_config: bool,
@@ -46,11 +51,15 @@ struct Cli {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if cli.config_path {
+        println!("{}", Config::default_path()?.display());
+        return Ok(());
+    }
     let config = Config::load(cli.config)?;
     let Some(target) = cli.target else {
         return Ok(());
     };
-    let (model, system, provider_name) = config.resolve(&target)?;
+    let (profile, system) = config.resolve(&target)?;
     let question = match cli.prompt_file {
         Some(path) => read_file(&path)?.trim_end().to_owned(),
         None => cli.question.unwrap_or_default(),
@@ -59,14 +68,16 @@ async fn main() -> Result<()> {
         !question.trim().is_empty() || !system.trim().is_empty(),
         "provide a question, --prompt-file, or a system prompt"
     );
-    let provider = config.provider(provider_name)?;
-    let context = read_context()?;
-    let mut model = model.clone();
-    let text = user_message(&mut model, system, &context, &question);
+    let mut model = profile.model.clone();
+    let text = user_message(&mut model, system, &read_context()?, &question);
     ensure!(
         !text.trim().is_empty(),
         "provide a question or pipe context on stdin"
     );
+    profile
+        .limits
+        .check_input(system, &text, model.max_tokens)?;
+    let provider = config.provider(&profile.provider)?;
     let messages = [Message::user().with_text(text)];
 
     let start = Instant::now();

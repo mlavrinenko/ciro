@@ -12,6 +12,50 @@ fn ciro() -> Command {
 }
 
 #[test]
+fn config_path_needs_no_config() {
+    let root = std::env::current_dir().unwrap().join("missing-config-dir");
+    let output = ciro()
+        .env("CIRO_CONFIG", "invalid")
+        .env("XDG_CONFIG_HOME", &root)
+        .arg("--config-path")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let path = String::from_utf8(output.stdout).unwrap();
+    let path = std::path::Path::new(path.trim_end());
+    assert!(path.is_absolute() && path.ends_with("ciro/config.yaml"));
+    #[cfg(target_os = "linux")]
+    assert_eq!(path, root.join("ciro/config.yaml"));
+}
+
+#[test]
+fn oversized_requests_fail_before_resolving_credentials() {
+    let example = include_str!("../examples/subq.yaml");
+    for (yaml, expected) in [
+        (example.replace("input: 3872000", "input: 1"), "input limit"),
+        (
+            example.replace("context: 4194304", "context: 128001"),
+            "context window",
+        ),
+        (
+            example.replace("max_tokens: 1024", "max_tokens: 128001"),
+            "output limit",
+        ),
+    ] {
+        let output = ciro()
+            .env("CIRO_CONFIG", yaml)
+            .args(["savant", "This is longer than one token"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
 fn file_wins_over_environment_without_credentials() {
     let output = ciro()
         .env("CIRO_CONFIG", "invalid")
@@ -64,7 +108,7 @@ fn invalid_explicit_sources_never_fall_back() {
 fn requires_instructions_and_unambiguous_question() {
     for args in [
         vec!["savant"],
-        vec!["savant", "question", "-f", "src.rs"],
+        vec!["savant", "question", "-f", "src/main.rs"],
         vec!["missing@savant"],
     ] {
         let output = ciro()
@@ -161,7 +205,7 @@ fn request(args: &[&str], context: &str, usage: Value) -> (Value, String) {
 fn stable_prefix_across_processes_and_usage_only_on_stderr() {
     let usage = json!({"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12,
         "prompt_tokens_details": {"cached_tokens": 8}});
-    let (a, stats) = request(&["--stats", "p", "src.rs"], "    code", usage);
+    let (a, stats) = request(&["--stats", "p", "src/main.rs"], "    code", usage);
     assert!(
         stats.contains("Input: 10  Cached: 8 (80.0%)  Output: 2"),
         "{stats}"
@@ -170,15 +214,15 @@ fn stable_prefix_across_processes_and_usage_only_on_stderr() {
     assert_eq!(a["max_tokens"], 512);
     assert_eq!(
         a["messages"][1]["content"],
-        "<context>\n    code\n</context>\n\nsrc.rs"
+        "<context>\n    code\n</context>\n\nsrc/main.rs"
     );
-    let (b, stderr) = request(&["p", "-f", "src.rs"], "    code", Value::Null);
+    let (b, stderr) = request(&["p", "-f", "src/main.rs"], "    code", Value::Null);
     assert!(stderr.is_empty());
     assert!(
         b["messages"][1]["content"]
             .as_str()
             .unwrap()
-            .ends_with(include_str!("../src.rs").trim_end())
+            .ends_with(include_str!("../src/main.rs").trim_end())
     );
     assert_eq!(a["custom_key"].as_str().unwrap().len(), 64);
     assert_eq!(a["custom_key"], b["custom_key"]);

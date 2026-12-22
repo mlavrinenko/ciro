@@ -12,12 +12,18 @@ providers:
 profiles:
   savant:
     provider: subq
+    limits: &limits
+      context: 4194304
+      input: 3872000
+      output: 128000
+      margin_percent: 15
     model:
       model_name: *savant
       request_params: &params
         prompt_cache_key: "{cache_key}"
   brief:
     provider: subq
+    limits: *limits
     model:
       model_name: *savant
       max_tokens: 1024
