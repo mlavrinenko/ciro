@@ -66,6 +66,73 @@ fn non_utf8_config_is_not_treated_as_missing() {
 }
 
 #[test]
+fn dry_run_is_silent_without_stats_and_needs_no_credentials() {
+    let output = ciro()
+        .env("CIRO_CONFIG", EXAMPLE)
+        .args(["--dry", "savant", "hello"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    fails(ciro().args(["--dry", "--check-config"]), "cannot be used");
+}
+
+#[test]
+fn dry_stats_use_the_requested_cap_and_report_overflow_before_failing() {
+    for (window, expected, success) in [
+        ("4194304", "4194304 (0.0%), 4193277 tokens remaining", true),
+        ("128001", "128001 (100.0%), 2 tokens over", false),
+    ] {
+        let output = ciro()
+            .env("CIRO_CONFIG", EXAMPLE.replace("4194304", window))
+            .args([
+                "--dry",
+                "--stats",
+                if success { "brief" } else { "savant" },
+                "hello world",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), success, "{output:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("Estimated input: 2 tokens\nWith 15% margin: 3 tokens"),
+            "{stderr}"
+        );
+        assert!(stderr.contains(expected), "{stderr}");
+        if !success {
+            assert!(stderr.contains("exceeds context window"));
+        }
+    }
+}
+
+#[test]
+fn dry_stats_count_the_full_message_without_limits() {
+    let yaml = EXAMPLE
+        .replace("    limits: *limits", "")
+        .replace("      max_tokens: 1024", "");
+    let mut child = ciro()
+        .env("CIRO_CONFIG", yaml)
+        .args(["--dry", "--stats", "review@brief", "hello"])
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"code").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let tokenizer = bpe_openai::o200k_base();
+    let count = tokenizer.count("Review the supplied code for correctness and maintainability.\nCite the file and function for each finding. Prioritize concrete bugs.\n")
+        + tokenizer.count("<context>\ncode\n</context>\n\nhello");
+    assert!(
+        stderr.contains(&format!("Estimated input: {count} tokens")),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Output cap: not set"));
+}
+
+#[test]
 fn oversized_requests_fail_before_resolving_credentials() {
     for (yaml, expected) in [
         (EXAMPLE.replace("input: 3872000", "input: 1"), "input limit"),

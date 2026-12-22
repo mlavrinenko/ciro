@@ -43,7 +43,11 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["target", "question", "prompt_file", "stats"])]
     check_config: bool,
 
-    /// Print reported token usage and elapsed time to stderr.
+    /// Validate the request offline without loading credentials or sending it.
+    #[arg(long, conflicts_with = "check_config")]
+    dry: bool,
+
+    /// Print usage and elapsed time to stderr, or local token estimates with --dry.
     #[arg(long)]
     stats: bool,
 }
@@ -74,9 +78,17 @@ async fn main() -> Result<()> {
         !text.trim().is_empty(),
         "provide a question or pipe context on stdin"
     );
-    profile
-        .limits
-        .check_input(system, &text, model.max_tokens)?;
+    let preview = cli.dry && cli.stats;
+    if preview || profile.limits.requires_estimate() {
+        let estimate = profile.limits.estimate(system, &text, model.max_tokens);
+        if preview {
+            eprintln!("Dry run: {target} ({})\n{estimate}", model.model_name);
+        }
+        estimate.check()?;
+    }
+    if cli.dry {
+        return Ok(());
+    }
     let provider = config.provider(&profile.provider)?;
     let messages = [Message::user().with_text(text)];
 

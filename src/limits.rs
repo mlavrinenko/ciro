@@ -46,25 +46,77 @@ impl Limits {
         Ok(())
     }
 
-    pub fn check_input(&self, system: &str, user: &str, max_tokens: Option<i32>) -> Result<()> {
-        if self.input.is_none() && self.context.is_none() {
-            return Ok(());
-        }
+    pub fn requires_estimate(&self) -> bool {
+        self.input.is_some() || self.context.is_some()
+    }
+
+    pub fn estimate(&self, system: &str, user: &str, max_tokens: Option<i32>) -> Estimate<'_> {
         let tokenizer = bpe_openai::o200k_base();
         let tokens = tokenizer.count(system) + tokenizer.count(user);
-        let estimate = tokens + (tokens * usize::from(self.margin_percent)).div_ceil(100);
-        if let Some(input) = self.input {
+        let budgeted = tokens + (tokens * usize::from(self.margin_percent)).div_ceil(100);
+        Estimate {
+            limits: self,
+            tokens,
+            budgeted,
+            output: max_tokens,
+        }
+    }
+}
+
+pub struct Estimate<'a> {
+    limits: &'a Limits,
+    tokens: usize,
+    budgeted: usize,
+    output: Option<i32>,
+}
+
+impl Estimate<'_> {
+    fn total(&self) -> usize {
+        self.budgeted + self.output.unwrap_or_default() as usize
+    }
+
+    pub fn check(&self) -> Result<()> {
+        let estimate = self.budgeted;
+        if let Some(input) = self.limits.input {
             ensure!(
                 estimate <= input,
                 "estimated input {estimate} tokens exceeds input limit {input}"
             );
         }
-        if let Some(context) = self.context {
-            let output = max_tokens.unwrap_or_default() as usize;
+        if let Some(context) = self.limits.context {
+            let output = self.output.unwrap_or_default();
             ensure!(
-                estimate + output <= context,
+                self.total() <= context,
                 "estimated input {estimate} plus {output} requested output tokens exceeds context window {context}"
             );
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Display for Estimate<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Estimated input: {} tokens", self.tokens)?;
+        let margin = self.limits.margin_percent;
+        if margin != 0 {
+            write!(f, "\nWith {margin}% margin: {} tokens", self.budgeted)?;
+        }
+        if let Some(input) = self.limits.input {
+            write!(f, "\nInput limit: {input} tokens")?;
+        }
+        match self.output {
+            Some(output) => write!(f, "\nOutput cap: {output} tokens")?,
+            None => write!(f, "\nOutput cap: not set (no tokens reserved)")?,
+        }
+        if let Some(context) = self.limits.context {
+            let total = self.total();
+            let percent = 100.0 * total as f64 / context as f64;
+            write!(f, "\nContext: {total} / {context} ({percent:.1}%)")?;
+            if total <= context {
+                write!(f, ", {} tokens remaining", context - total)?;
+            } else {
+                write!(f, ", {} tokens over", total - context)?;
+            }
         }
         Ok(())
     }
@@ -85,8 +137,13 @@ mod tests {
         let mut output = None;
         limits.apply(&mut output).unwrap();
         assert_eq!(output, Some(5));
-        limits.check_input("hello", "world", output).unwrap();
-        assert!(limits.check_input("hello there", "world", output).is_err());
+        limits.estimate("hello", "world", output).check().unwrap();
+        assert!(
+            limits
+                .estimate("hello there", "world", output)
+                .check()
+                .is_err()
+        );
     }
 
     #[test]
@@ -97,8 +154,14 @@ mod tests {
                 context,
                 ..Default::default()
             };
-            limits.check_input("hello", "world", None).unwrap();
-            assert!(limits.check_input("hello there", "world", None).is_err());
+            assert!(limits.requires_estimate());
+            limits.estimate("hello", "world", None).check().unwrap();
+            assert!(
+                limits
+                    .estimate("hello there", "world", None)
+                    .check()
+                    .is_err()
+            );
         }
     }
 
@@ -111,12 +174,6 @@ mod tests {
         let mut output = Some(3);
         limits.apply(&mut output).unwrap();
         assert_eq!(output, Some(3));
-        limits
-            .check_input(
-                "system",
-                "more than ten tokens of input are always allowed here",
-                output,
-            )
-            .unwrap();
+        assert!(!limits.requires_estimate());
     }
 }

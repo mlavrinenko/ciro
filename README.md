@@ -32,4 +32,14 @@ git diff | ciro review@savant
 ciro savant -f question.md < context.txt
 ```
 
-Any UTF-8 pipe works. Each request sends the full context before the question so providers can reuse the prefix. Answers stream to stdout; `--stats` goes to stderr. Optional profile `limits` estimate input locally with `o200k_base` plus a configurable margin.
+Any UTF-8 pipe works. Each request sends the full context before the question so providers can reuse the prefix. Answers stream to stdout; `--stats` goes to stderr. Optional profile `limits` enforce local token budgets.
+
+## Preview a request offline
+
+```sh
+contasty --strip=none src/ | ciro --dry --stats savant 'Point me at all ugly things in this code base.'
+```
+
+`--dry` checks the same prompt, piped context and limits as a live request, without loading API credentials or contacting a provider. It exits silently on success and returns a nonzero status on errors.
+
+Add `--stats` to print an estimate to stderr, even without configured limits or when the request is too large. The estimate uses `o200k_base` for the system prompt, wrapped context and question. Input checks include `margin_percent`; the context check also reserves the requested output cap (`max_tokens`, defaulting to `limits.output`). If neither is set, only input counts toward the window. Provider token counts may differ.
