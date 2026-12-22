@@ -1,61 +1,80 @@
 use std::collections::BTreeMap;
-use std::env;
-use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use oi_kit_providers::base::Provider;
 use oi_kit_providers::declarative::{EnvKeyResolver, deserialize_provider_config, from_json};
 use oi_kit_providers::model::ModelConfig;
-use serde::{Deserialize, Deserializer, de};
-use serde_json::Value;
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::{Map, Value};
 
 use crate::limits::Limits;
+use crate::report::{ProfileInfo, PromptInfo, ProviderInfo};
+use crate::{Error, Request, Selection, Target};
+
+/// Validated configuration. Parsing does not resolve credentials or contact providers.
+pub struct Config(Definitions);
 
 /// One self-contained ciro configuration, in YAML or JSON.
 #[derive(Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(rename = "Config"))]
 #[serde(deny_unknown_fields)]
-pub struct Config {
+pub(crate) struct Definitions {
     #[serde(rename = "$schema")]
     _schema: Option<String>,
-    /// Named Goose declarative provider definitions.
+    /// Named connections. Models and model-specific parameters belong to profiles.
     #[cfg_attr(test, schemars(with = "BTreeMap<String, crate::schema::Provider>"))]
-    providers: BTreeMap<String, ProviderJson>,
-    /// The targets available as `ciro PROFILE`.
+    providers: BTreeMap<String, Connection>,
+    /// Profiles available to `ciro ask` and `ciro dry`.
     profiles: BTreeMap<String, Profile>,
-    /// System prompt overrides selected with `ciro PROMPT@PROFILE`.
+    /// Named system prompts selected with `--prompt`.
     #[serde(default)]
     prompts: BTreeMap<String, String>,
 }
 
-// Keep the same JSON for offline checks and from_json, which also resolves the environment.
-// Upstream distinguishes omitted fields from explicit defaults.
-struct ProviderJson(String);
-
-impl<'de> Deserialize<'de> for ProviderJson {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self(Value::deserialize(deserializer)?.to_string()))
-    }
+// Keep upstream fields intact: its defaults depend on which keys were explicitly set.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Connection {
+    engine: String,
+    display_name: String,
+    #[serde(flatten)]
+    settings: Map<String, Value>,
 }
 
-impl ProviderJson {
-    fn validate(&self) -> Result<()> {
-        let provider = deserialize_provider_config(&self.0)?;
+impl Connection {
+    fn initialize(&mut self) -> Result<()> {
+        for field in ["models", "dynamic_models"] {
+            ensure!(
+                !self.settings.contains_key(field),
+                "remove '{field}' from the provider; configure models and request_params in profiles instead"
+            );
+        }
+        // The upstream adapter requires a catalog even for clients that never list models.
+        self.settings
+            .insert("models".into(), Value::Array(Vec::new()));
+        let provider = deserialize_provider_config(&serde_json::to_string(self)?)?;
         provider.validate_auth()?;
-        ensure!(
-            provider.dynamic_models != Some(false) || !provider.models.is_empty(),
-            "dynamic_models: false requires at least one entry in models"
-        );
+        // The adapter expands configured environment placeholders only on live requests.
+        if provider.env_vars.is_none() || !provider.base_url.contains("${") {
+            let url = url::Url::parse(&provider.base_url).context("invalid base_url")?;
+            ensure!(
+                matches!(url.scheme(), "http" | "https") && url.has_host(),
+                "base_url must be an HTTP or HTTPS URL"
+            );
+        }
         Ok(())
+    }
+
+    pub fn connect(&self) -> Result<Box<dyn Provider>> {
+        from_json(&serde_json::to_string(self)?, None, EnvKeyResolver)
     }
 }
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct Profile {
+pub(crate) struct Profile {
     /// A key in providers.
-    pub provider: String,
+    provider: String,
     /// Model name or upstream ModelConfig. A request_params value of "{cache_key}" uses the stable prefix digest.
     #[serde(deserialize_with = "deserialize_model")]
     #[cfg_attr(test, schemars(with = "crate::schema::Model"))]
@@ -80,39 +99,38 @@ fn deserialize_model<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model
 }
 
 impl Config {
-    pub fn default_path() -> Result<PathBuf> {
-        Ok(dirs::config_dir()
-            .context("could not resolve user config directory")?
-            .join("ciro/config.yaml"))
-    }
-
-    pub fn load(path: Option<PathBuf>) -> Result<Self> {
-        let path = match path {
-            Some(path) => path,
-            None => match env::var("CIRO_CONFIG") {
-                Ok(text) => {
-                    return Self::parse(&text)
-                        .context("invalid CIRO_CONFIG (expected inline YAML or JSON)");
-                }
-                Err(env::VarError::NotPresent) => Self::default_path()?,
-                Err(env::VarError::NotUnicode(_)) => bail!("CIRO_CONFIG is not valid UTF-8"),
-            },
-        };
-        Self::parse(&crate::read_file(&path)?)
-            .with_context(|| format!("invalid configuration in {}", path.display()))
-    }
-
-    fn parse(text: &str) -> Result<Self> {
-        let mut config: Self = serde_saphyr::from_str(text)?;
-        for (name, provider) in &config.providers {
+    /// Read and validate all definitions from YAML or JSON, including unused providers.
+    pub fn parse(text: &str) -> Result<Self> {
+        // Source excerpts can expose credentials in nearby headers, especially in inline JSON.
+        let options = serde_saphyr::options! { with_snippet: false };
+        let mut config: Definitions =
+            serde_saphyr::with_deserializer_from_str_with_options(text, options, |de| {
+                serde_path_to_error::deserialize(de).map_err(de::Error::custom)
+            })?;
+        for (name, provider) in &mut config.providers {
             ensure!(valid_name(name), "invalid provider name '{name}'");
             provider
-                .validate()
+                .initialize()
                 .with_context(|| format!("invalid provider '{name}'"))?;
         }
         ensure!(!config.profiles.is_empty(), "no profiles configured");
         for (name, profile) in &mut config.profiles {
             ensure!(valid_name(name), "invalid profile name '{name}'");
+            // The upstream adapter merges request_params after applying model.max_tokens.
+            if let Some(params) = &profile.model.request_params {
+                for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+                    ensure!(
+                        !params.contains_key(key),
+                        "profile '{name}': use model.max_tokens instead of request_params.{key}"
+                    );
+                }
+                ensure!(
+                    !params
+                        .get("options")
+                        .is_some_and(|options| options.get("num_predict").is_some()),
+                    "profile '{name}': use model.max_tokens instead of request_params.options.num_predict"
+                );
+            }
             profile.model.max_tokens = profile
                 .limits
                 .max_tokens(profile.model.max_tokens)
@@ -130,54 +148,89 @@ impl Config {
         for name in config.prompts.keys() {
             ensure!(valid_name(name), "invalid prompt name '{name}'");
         }
-        Ok(config)
+        Ok(Self(config))
     }
 
-    pub fn resolve(&self, target: &str) -> Result<(&Profile, &str)> {
-        let (prompt, name) = match target.split_once('@') {
-            Some((prompt, name)) => (Some(prompt), name),
-            None => (None, target),
-        };
-        ensure!(
-            valid_name(name) && prompt.is_none_or(valid_name),
-            "invalid target '{target}': expected [prompt@]profile"
-        );
-        let profile = self
+    /// Select a profile and optional system prompt. Context precedes the question in the message.
+    pub fn prepare(
+        &self,
+        profile: &str,
+        prompt: Option<&str>,
+        context: String,
+        question: &str,
+    ) -> Result<Request<'_>, Error> {
+        self.select(profile, prompt)?.prepare(context, question)
+    }
+
+    /// Resolve names before reading potentially large or blocking input.
+    pub fn select(&self, profile: &str, prompt: Option<&str>) -> Result<Target<'_>, Error> {
+        let (name, profile) = self
+            .0
             .profiles
-            .get(name)
-            .with_context(|| format!("unknown profile '{name}'"))?;
-        let system = match prompt {
-            Some(key) => self
-                .prompts
-                .get(key)
-                .with_context(|| format!("unknown prompt '{key}'"))?,
-            None => &profile.system,
+            .get_key_value(profile)
+            .ok_or_else(|| Error::UnknownProfile(profile.into()))?;
+        let (prompt, system) = match prompt {
+            Some(key) => {
+                let (name, text) = self
+                    .0
+                    .prompts
+                    .get_key_value(key)
+                    .ok_or_else(|| Error::UnknownPrompt(key.into()))?;
+                (Some(name.as_str()), text)
+            }
+            None => (None, &profile.system),
         };
-        Ok((profile, system))
+        let selection = Selection {
+            profile: name,
+            prompt,
+            provider: &profile.provider,
+            model: &profile.model.model_name,
+        };
+        Ok(Target {
+            selection,
+            profile,
+            connection: &self.0.providers[&profile.provider],
+            system,
+        })
     }
 
-    pub fn provider(&self, name: &str) -> Result<Box<dyn Provider>> {
-        let ProviderJson(json) = self
+    pub fn profiles(&self) -> Vec<ProfileInfo<'_>> {
+        self.0
+            .profiles
+            .iter()
+            .map(|(name, profile)| ProfileInfo {
+                name,
+                provider: &profile.provider,
+                model: &profile.model.model_name,
+                max_tokens: profile.model.max_tokens,
+            })
+            .collect()
+    }
+
+    pub fn providers(&self) -> Vec<ProviderInfo<'_>> {
+        self.0
             .providers
-            .get(name)
-            .with_context(|| format!("unknown provider '{name}'"))?;
-        from_json(json, None, EnvKeyResolver)
-            .with_context(|| format!("failed to load provider '{name}'"))
+            .iter()
+            .map(|(name, connection)| ProviderInfo {
+                name,
+                engine: &connection.engine,
+                display_name: &connection.display_name,
+            })
+            .collect()
+    }
+
+    pub fn prompts(&self) -> Vec<PromptInfo<'_>> {
+        self.0
+            .prompts
+            .iter()
+            .map(|(name, text)| PromptInfo {
+                name,
+                description: text.trim().lines().next().unwrap_or_default().trim_end(),
+            })
+            .collect()
     }
 }
 
 fn valid_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains('@') && !name.contains(char::is_whitespace)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unknown_provider_is_a_lookup_error() {
-        let config = Config::parse(include_str!("../examples/subq.yaml")).unwrap();
-        let error = config.provider("missing").err().unwrap();
-        assert_eq!(error.to_string(), "unknown provider 'missing'");
-    }
+    !name.is_empty() && !name.contains(char::is_whitespace)
 }

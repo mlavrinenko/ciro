@@ -1,6 +1,8 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::Error;
+
 /// Optional local token budgets. Input is estimated, not a provider token count.
 #[derive(Default, Deserialize, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -8,16 +10,16 @@ use serde::{Deserialize, Serialize};
 pub struct Limits {
     /// Total window for estimated input plus requested output.
     #[cfg_attr(test, schemars(range(min = 1)))]
-    context: Option<usize>,
+    pub context: Option<usize>,
     /// Maximum estimated input, including system prompt, wrapped context and question.
     #[cfg_attr(test, schemars(range(min = 1)))]
-    input: Option<usize>,
+    pub input: Option<usize>,
     /// Maximum model.max_tokens; also its default when omitted.
     #[cfg_attr(test, schemars(range(min = 1)))]
-    output: Option<i32>,
+    pub output: Option<i32>,
     /// Extra percentage for tokenizer differences and provider framing.
     #[serde(default)]
-    margin_percent: u8,
+    pub margin_percent: u8,
 }
 
 impl Limits {
@@ -62,9 +64,9 @@ impl Limits {
         let budgeted = usize::try_from((tokens as u128 * percent).div_ceil(100))?;
         Ok(Estimate {
             limits: self,
-            tokens,
-            budgeted,
-            output,
+            input_tokens: tokens,
+            budgeted_input_tokens: budgeted,
+            max_tokens: output,
         })
     }
 }
@@ -72,71 +74,33 @@ impl Limits {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Estimate<'a> {
-    limits: &'a Limits,
-    #[serde(rename = "input_tokens")]
-    tokens: usize,
-    #[serde(rename = "budgeted_input_tokens")]
-    budgeted: usize,
-    #[serde(rename = "max_tokens")]
-    output: Option<usize>,
+    pub limits: &'a Limits,
+    pub input_tokens: usize,
+    pub budgeted_input_tokens: usize,
+    pub max_tokens: Option<usize>,
 }
 
 impl Estimate<'_> {
-    fn total(&self) -> usize {
-        self.budgeted
-            .saturating_add(self.output.unwrap_or_default())
+    pub fn total(&self) -> usize {
+        self.budgeted_input_tokens
+            .saturating_add(self.max_tokens.unwrap_or_default())
     }
 
-    pub fn check(&self) -> Result<()> {
-        let estimate = self.budgeted;
-        if let Some(input) = self.limits.input {
-            ensure!(
-                estimate <= input,
-                "estimated input of {} exceeds input limit {input}",
-                tokens(estimate)
-            );
+    pub fn check(&self) -> Result<(), Error> {
+        let input = self.budgeted_input_tokens;
+        if let Some(limit) = self.limits.input
+            && input > limit
+        {
+            return Err(Error::InputLimitExceeded { input, limit });
         }
-        if let Some(context) = self.limits.context {
-            let output = self.output.unwrap_or_default();
-            ensure!(
-                self.total() <= context,
-                "estimated input {estimate} plus requested output {output} exceeds context window {context}"
-            );
-        }
-        Ok(())
-    }
-}
-
-fn tokens(count: usize) -> String {
-    match count {
-        1 => "1 token".into(),
-        _ => format!("{count} tokens"),
-    }
-}
-
-impl std::fmt::Display for Estimate<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Estimated input: {}", tokens(self.tokens))?;
-        let margin = self.limits.margin_percent;
-        if margin != 0 {
-            write!(f, "\nWith {margin}% margin: {}", tokens(self.budgeted))?;
-        }
-        if let Some(input) = self.limits.input {
-            write!(f, "\nInput limit: {}", tokens(input))?;
-        }
-        match self.output {
-            Some(output) => write!(f, "\nOutput cap: {}", tokens(output))?,
-            None => write!(f, "\nOutput cap: not set (no tokens reserved)")?,
-        }
-        if let Some(context) = self.limits.context {
-            let total = self.total();
-            let percent = 100.0 * total as f64 / context as f64;
-            write!(f, "\nContext: {total} / {context} ({percent:.1}%)")?;
-            if total <= context {
-                write!(f, ", {} remaining", tokens(context - total))?;
-            } else {
-                write!(f, ", {} over", tokens(total - context))?;
-            }
+        if let Some(limit) = self.limits.context
+            && self.total() > limit
+        {
+            return Err(Error::ContextLimitExceeded {
+                input,
+                output: self.max_tokens.unwrap_or_default(),
+                limit,
+            });
         }
         Ok(())
     }
@@ -180,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_shows_the_requested_cap_and_singular_counts() {
+    fn estimate_reserves_the_requested_cap_not_the_output_limit() {
         let limits = Limits {
             input: Some(1),
             context: Some(3),
@@ -188,10 +152,9 @@ mod tests {
             ..Default::default()
         };
         let estimate = limits.estimate("", "hello", Some(1)).unwrap();
-        assert_eq!(
-            estimate.to_string(),
-            "Estimated input: 1 token\nInput limit: 1 token\nOutput cap: 1 token\nContext: 2 / 3 (66.7%), 1 token remaining"
-        );
+        assert_eq!(estimate.input_tokens, 1);
+        assert_eq!(estimate.max_tokens, Some(1));
+        assert_eq!(estimate.total(), 2);
     }
 
     #[test]

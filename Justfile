@@ -56,7 +56,7 @@ mutants:
 
 [doc("Regenerate the checked-in JSON schemas")]
 schemas:
-    cargo test --quiet --locked --bin ciro schema::generate -- --ignored --exact
+    cargo test --quiet --locked --lib schema::generate -- --ignored --exact
 
 [doc("Build the optimized binary")]
 build:
@@ -66,15 +66,15 @@ build:
 nix-check:
     nix flake check --no-write-lock-file
     nix run --no-write-lock-file . -- --version
-    nix run --no-write-lock-file . -- --config examples/subq.yaml --check-config
+    nix run --no-write-lock-file . -- --config examples/subq.yaml config check
 
 [doc("Send one short paid request to SubQ with SUBQ_API_KEY")]
 smoke:
-    cargo run --locked --quiet -- --config examples/subq.yaml --stats brief 'Reply with just the word OK.'
+    cargo run --locked --quiet -- --config examples/subq.yaml ask brief 'Reply with just the word OK.' --stats
 
 [doc("Send two paid SubQ questions about the same ciro source bundle and compare cache stats")]
 cache-test:
     context=$(contasty --strip none src/); \
     for question in 'What does ciro do? Answer in one sentence.' 'Which hash function does ciro use? Answer with its name only.'; do \
-        cargo run --locked --quiet -- --config examples/subq.yaml --stats brief "$question" <<< "$context"; \
+        cargo run --locked --quiet -- --config examples/subq.yaml ask brief "$question" --stats <<< "$context"; \
     done

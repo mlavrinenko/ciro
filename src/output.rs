@@ -1,127 +1,215 @@
 use std::io::{self, IsTerminal, Write};
-use std::time::Instant;
+use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
-use futures::TryStreamExt;
-use oi_kit_providers::base::MessageStream;
-use oi_kit_providers::conversation::token_usage::Usage;
-use serde::Serialize;
+use anyhow::{Context, Result};
+use ciro::report::{ErrorCode, Report};
+use ciro::{Config, Error, Estimate, Request, Selection, Stats};
+use comfy_table::{ContentArrangement, Table, presets::NOTHING};
+use num_format::{Locale, ToFormattedString};
 
-use crate::config::Profile;
-use crate::limits::Estimate;
+use crate::cli::Resource;
 
-pub struct Output<'a> {
-    pub target: &'a str,
-    pub profile: &'a Profile,
+pub struct Output {
     pub json: bool,
-    pub stats: bool,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct Report<'a> {
-    target: &'a str,
-    provider: &'a str,
-    model: &'a str,
-    #[serde(flatten)]
-    result: Outcome<'a>,
+fn write_json(mut writer: impl Write, report: Report<'_>) -> Result<()> {
+    serde_json::to_writer(&mut writer, &report).map_err(io::Error::from)?;
+    writeln!(writer)?;
+    writer.flush()?;
+    Ok(())
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum Outcome<'a> {
-    DryRun {
-        estimate: Estimate<'a>,
-    },
-    Response {
-        text: String,
-        #[cfg_attr(test, schemars(with = "crate::schema::Usage"))]
-        usage: Usage,
-        duration_ms: u128,
-    },
-}
-
-impl Output<'_> {
-    fn write_json(&self, result: Outcome<'_>) -> Result<()> {
-        let report = Report {
-            target: self.target,
-            provider: &self.profile.provider,
-            model: &self.profile.model.model_name,
-            result,
-        };
-        let mut stdout = io::stdout().lock();
-        serde_json::to_writer(&mut stdout, &report).context("failed to write JSON to stdout")?;
-        writeln!(stdout).context("failed to write newline to stdout")?;
-        stdout.flush().context("failed to flush stdout")
-    }
-
-    pub fn preview(&self, estimate: Estimate<'_>) -> Result<()> {
-        if self.stats {
-            eprintln!(
-                "Dry run: {} ({})\n{estimate}",
-                self.target, self.profile.model.model_name
-            );
-        }
-        estimate.check()?;
+impl Output {
+    pub fn config_path(&self, path: &Path) -> Result<()> {
+        let path = path.to_string_lossy();
         if self.json {
-            self.write_json(Outcome::DryRun { estimate })?;
+            return write_json(io::stdout().lock(), Report::ConfigPath { path: &path });
         }
-        Ok(())
+        Ok(writeln!(io::stdout(), "{path}")?)
     }
 
-    pub async fn respond(&self, mut stream: MessageStream, start: Instant) -> Result<()> {
-        let mut stdout = io::stdout();
-        let mut answer = String::new();
-        let mut usage = Usage::default();
-        let mut has_text = false;
-        let mut truncated = false;
-        while let Some((message, report)) = stream
-            .try_next()
-            .await
-            .context("failed to stream provider response")?
-        {
-            if let Some(report) = report {
-                usage = report.usage;
-            }
-            if let Some(message) = message {
-                truncated |= message.metadata.output_token_limit_reached;
-                let text = message.as_concat_text();
-                has_text |= !text.trim().is_empty();
+    pub fn config_check(&self) -> Result<()> {
+        if self.json {
+            return write_json(io::stdout().lock(), Report::ConfigCheck { valid: true });
+        }
+        Ok(writeln!(io::stdout(), "Configuration is valid.")?)
+    }
+
+    pub fn list(&self, resource: Resource, config: &Config) -> Result<()> {
+        let mut table = Table::new();
+        table
+            .load_preset(NOTHING)
+            .set_content_arrangement(ContentArrangement::Dynamic);
+        match resource {
+            Resource::Profiles => {
+                let profiles = config.profiles();
                 if self.json {
-                    answer.push_str(&text);
-                } else if !text.is_empty() {
-                    stdout
-                        .write_all(text.as_bytes())
-                        .context("failed to write response to stdout")?;
-                    stdout.flush().context("failed to flush stdout")?;
+                    return write_json(io::stdout().lock(), Report::Profiles { profiles });
+                }
+                table.set_header(["PROFILE", "PROVIDER", "MODEL", "MAX OUTPUT"]);
+                for p in profiles {
+                    let cap = p
+                        .max_tokens
+                        .map_or_else(|| "not set".into(), |n| n.to_formatted_string(&Locale::en));
+                    table.add_row([p.name, p.provider, p.model, &cap]);
+                }
+            }
+            Resource::Providers => {
+                let providers = config.providers();
+                if self.json {
+                    return write_json(io::stdout().lock(), Report::Providers { providers });
+                }
+                table.set_header(["PROVIDER", "ENGINE", "NAME"]);
+                for p in providers {
+                    table.add_row([p.name, p.engine, p.display_name]);
+                }
+            }
+            Resource::Prompts => {
+                let prompts = config.prompts();
+                if self.json {
+                    return write_json(io::stdout().lock(), Report::Prompts { prompts });
+                }
+                if prompts.is_empty() {
+                    return Ok(writeln!(io::stdout(), "No named prompts configured.")?);
+                }
+                table.set_header(["PROMPT", "DESCRIPTION"]);
+                for p in prompts {
+                    table.add_row([p.name, p.description]);
                 }
             }
         }
-        let elapsed = start.elapsed();
-        if self.stats {
-            if !self.json && has_text && stdout.is_terminal() && io::stderr().is_terminal() {
-                eprintln!();
-            }
-            eprintln!("{}  Duration: {:.2}s", stats(usage), elapsed.as_secs_f64());
+        Ok(writeln!(io::stdout(), "{}", table.trim_fmt())?)
+    }
+
+    pub fn dry(&self, request: Request<'_>) -> Result<()> {
+        let selection = request.selection();
+        let estimate = request.estimate()?;
+        if !self.json {
+            write_dry_run(io::stdout().lock(), selection, &estimate)?;
         }
-        ensure!(
-            !truncated,
-            "provider reached the output token limit; the answer is incomplete"
-        );
-        ensure!(has_text, "provider returned no text");
+        estimate.check()?;
         if self.json {
-            self.write_json(Outcome::Response {
-                text: answer,
-                usage,
-                duration_ms: elapsed.as_millis(),
-            })?;
+            return write_json(
+                io::stdout().lock(),
+                Report::Dry {
+                    selection,
+                    estimate,
+                },
+            );
         }
         Ok(())
     }
+
+    pub async fn ask(&self, request: Request<'_>, show_stats: bool) -> Result<()> {
+        let selection = request.selection();
+        if self.json {
+            let mut answer = String::new();
+            let stats = request
+                .ask(|text| {
+                    answer.push_str(text);
+                    Ok(())
+                })
+                .await?;
+            return write_json(
+                io::stdout().lock(),
+                Report::Response {
+                    selection,
+                    text: answer,
+                    usage: stats.usage,
+                    duration_ms: stats.elapsed.as_millis(),
+                },
+            );
+        }
+
+        let mut stdout = io::stdout();
+        let mut needs_newline = false;
+        let result = request
+            .ask(|text| {
+                needs_newline = !text.ends_with('\n');
+                stdout
+                    .write_all(text.as_bytes())
+                    .context("failed to write response to stdout")?;
+                stdout.flush().context("failed to flush stdout")
+            })
+            .await;
+        if needs_newline && stdout.is_terminal() {
+            writeln!(stdout)?;
+        }
+        if show_stats
+            && let Ok(stats) | Err(Error::Empty(stats) | Error::Truncated(stats)) = &result
+        {
+            print_stats(stats);
+        }
+        result?;
+        Ok(())
+    }
+
+    pub fn error(&self, error: &anyhow::Error) {
+        let domain = error.downcast_ref::<Error>();
+        let message = match domain {
+            Some(Error::MissingQuestion) => "provide a question (argument or --question-file), or pipe context on stdin with a system prompt".to_owned(),
+            Some(Error::UnknownProfile(_)) => format!("{error}. See `ciro list profiles`."),
+            Some(Error::UnknownPrompt(_)) => format!("{error}. See `ciro list prompts`."),
+            _ => format!("{error:#}"),
+        };
+        if !self.json {
+            eprintln!("error: {message}");
+            return;
+        }
+        let code = match domain {
+            Some(error) => ErrorCode::from(error),
+            None if error.is::<io::Error>() => ErrorCode::IoError,
+            None => ErrorCode::InvalidConfig,
+        };
+        let _ = write_json(io::stderr().lock(), Report::Error { code, message });
+    }
 }
 
-fn stats(usage: Usage) -> String {
+fn write_dry_run(
+    mut out: impl Write,
+    selection: Selection<'_>,
+    estimate: &Estimate<'_>,
+) -> io::Result<()> {
+    let num = |n: usize| n.to_formatted_string(&Locale::en);
+    writeln!(out, "Profile          {}", selection.profile)?;
+    writeln!(out, "Provider         {}", selection.provider)?;
+    writeln!(out, "Model            {}", selection.model)?;
+    if let Some(prompt) = selection.prompt {
+        writeln!(out, "Prompt           {prompt}")?;
+    }
+    writeln!(out, "\nEstimated input  {}", num(estimate.input_tokens))?;
+    let margin = estimate.limits.margin_percent;
+    if margin != 0 {
+        let budgeted = num(estimate.budgeted_input_tokens);
+        writeln!(out, "Budgeted input   {budgeted} ({margin}% margin)")?;
+    }
+    if let Some(limit) = estimate.limits.input {
+        writeln!(out, "Input limit      {}", num(limit))?;
+    }
+    let cap = estimate
+        .max_tokens
+        .map_or_else(|| "not set (no tokens reserved)".into(), num);
+    writeln!(out, "Output cap       {cap}")?;
+    if let Some(limit) = estimate.limits.context {
+        let total = estimate.total();
+        let percent = 100.0 * total as f64 / limit as f64;
+        let balance = if total > limit { "over" } else { "remaining" };
+        let delta = total.abs_diff(limit);
+        let unit = if delta == 1 { "token" } else { "tokens" };
+        return writeln!(
+            out,
+            "Context          {} / {} ({percent:.1}%), {} {unit} {balance}",
+            num(total),
+            num(limit),
+            num(delta)
+        );
+    }
+    Ok(())
+}
+
+fn print_stats(stats: &Stats) {
+    let usage = stats.usage;
     let count = |value: Option<i64>| value.map_or_else(|| "n/a".into(), |n| n.to_string());
     let cached = match (usage.cache_read_input_tokens, usage.input_tokens) {
         (Some(cached), Some(total)) if total > 0 && (0..=total).contains(&cached) => {
@@ -129,9 +217,10 @@ fn stats(usage: Usage) -> String {
         }
         (cached, _) => count(cached),
     };
-    format!(
-        "Input: {}  Cached: {cached}  Output: {}",
+    eprintln!(
+        "Input: {}  Cached: {cached}  Output: {}  Duration: {:.2}s",
         count(usage.input_tokens),
-        count(usage.output_tokens)
-    )
+        count(usage.output_tokens),
+        stats.elapsed.as_secs_f64()
+    );
 }

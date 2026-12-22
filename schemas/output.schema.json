@@ -1,42 +1,66 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Report",
-  "type": "object",
-  "properties": {
-    "model": {
-      "type": "string"
-    },
-    "provider": {
-      "type": "string"
-    },
-    "target": {
-      "type": "string"
-    }
-  },
   "oneOf": [
     {
+      "description": "The selected identifiers, without prompt contents or connection settings.",
       "type": "object",
       "properties": {
         "estimate": {
           "$ref": "#/$defs/Estimate"
         },
+        "model": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": "string"
+        },
         "type": {
           "type": "string",
-          "const": "dry_run"
+          "const": "dry"
         }
       },
       "required": [
         "type",
+        "profile",
+        "prompt",
+        "provider",
+        "model",
         "estimate"
       ]
     },
     {
+      "description": "The selected identifiers, without prompt contents or connection settings.",
       "type": "object",
       "properties": {
         "duration_ms": {
           "type": "integer",
           "format": "uint128",
           "minimum": 0
+        },
+        "model": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": "string"
         },
         "text": {
           "type": "string"
@@ -51,18 +75,146 @@
       },
       "required": [
         "type",
+        "profile",
+        "prompt",
+        "provider",
+        "model",
         "text",
         "usage",
         "duration_ms"
       ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProfileInfo"
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "profiles"
+        }
+      },
+      "required": [
+        "type",
+        "profiles"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderInfo"
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "providers"
+        }
+      },
+      "required": [
+        "type",
+        "providers"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "prompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptInfo"
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "prompts"
+        }
+      },
+      "required": [
+        "type",
+        "prompts"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "config_path"
+        }
+      },
+      "required": [
+        "type",
+        "path"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "config_check"
+        },
+        "valid": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "valid"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "error"
+        }
+      },
+      "required": [
+        "type",
+        "code",
+        "message"
+      ]
     }
   ],
-  "required": [
-    "target",
-    "provider",
-    "model"
-  ],
   "$defs": {
+    "ErrorCode": {
+      "description": "Stable identifiers for callers. Human-readable error messages can change.",
+      "type": "string",
+      "enum": [
+        "invalid_config",
+        "io_error",
+        "unknown_profile",
+        "unknown_prompt",
+        "missing_question",
+        "input_limit_exceeded",
+        "context_limit_exceeded",
+        "estimate_failed",
+        "provider_unavailable",
+        "request_failed",
+        "stream_failed",
+        "output_limit_reached",
+        "empty_response",
+        "output_failed"
+      ]
+    },
     "Estimate": {
       "type": "object",
       "properties": {
@@ -141,6 +293,67 @@
         "input",
         "output",
         "margin_percent"
+      ]
+    },
+    "ProfileInfo": {
+      "type": "object",
+      "properties": {
+        "max_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "model": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "provider",
+        "model",
+        "max_tokens"
+      ]
+    },
+    "PromptInfo": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ]
+    },
+    "ProviderInfo": {
+      "type": "object",
+      "properties": {
+        "display_name": {
+          "type": "string"
+        },
+        "engine": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "engine",
+        "display_name"
       ]
     },
     "Usage": {

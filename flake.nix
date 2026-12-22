@@ -38,6 +38,7 @@
           ];
           # The upstream client initializes its trust store even for loopback tests.
           nativeCheckInputs = [ pkgs.cacert ];
+          __darwinAllowLocalNetworking = true;
           meta.mainProgram = manifest.name;
         };
       });

@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   publish:
-    uses: mlavrinenko/.github/.github/workflows/nix-cache.yml@v1
+    uses: mlavrinenko/.github/.github/workflows/nix-cache.yml@6b020a4e4fb596848d8fdc6804707109e60b09b1 # v1
     with:
       packages: default
     secrets:

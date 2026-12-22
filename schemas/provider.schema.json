@@ -16,23 +16,9 @@
       "description": "Human-readable provider name.",
       "type": "string"
     },
-    "dynamic_models": {
-      "description": "Use the static models list instead of discovery when false.",
-      "type": [
-        "boolean",
-        "null"
-      ]
-    },
     "engine": {
       "description": "openai, anthropic or ollama. Each also accepts the _compatible suffix.",
       "type": "string"
-    },
-    "models": {
-      "description": "Static model definitions. May be empty unless dynamic_models is false.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ProviderModel"
-      }
     },
     "name": {
       "description": "Provider identifier used by the upstream client.",
@@ -44,33 +30,24 @@
       "default": true
     }
   },
+  "not": {
+    "anyOf": [
+      {
+        "required": [
+          "models"
+        ]
+      },
+      {
+        "required": [
+          "dynamic_models"
+        ]
+      }
+    ]
+  },
   "required": [
     "name",
     "engine",
     "display_name",
-    "base_url",
-    "models"
-  ],
-  "$defs": {
-    "ProviderModel": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "description": "Model identifier as accepted by the provider.",
-          "type": "string"
-        },
-        "request_params": {
-          "description": "Provider-specific parameters for this model.",
-          "type": [
-            "object",
-            "null"
-          ],
-          "additionalProperties": true
-        }
-      },
-      "required": [
-        "name"
-      ]
-    }
-  }
+    "base_url"
+  ]
 }

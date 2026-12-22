@@ -60,6 +60,9 @@ jobs:
           rustup default 1.99.1
       - name: Test
         run: cargo test --locked
+      - name: Verify crate packaging
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: cargo package --locked
       - name: Build release
         run: cargo build --release --locked --bin ciro
       - name: Stage release files
@@ -71,22 +74,34 @@ jobs:
           else
             cp target/release/ciro package/ciro
           fi
-          cp README.md package/
+          cp README.md LICENSE package/
           cp -R schemas examples package/
       - name: Create archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p dist
-          tar -czf "dist/ciro-${ARCHIVE_VERSION}-${TARGET}.tar.gz" -C package ciro README.md schemas examples
+          tar -czf "dist/ciro-${ARCHIVE_VERSION}-${TARGET}.tar.gz" -C package ciro README.md LICENSE schemas examples
       - name: Create archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Push-Location package
-          Compress-Archive -Path ciro.exe, README.md, schemas, examples -DestinationPath "../dist/ciro-$($env:ARCHIVE_VERSION)-$($env:TARGET).zip"
+          Compress-Archive -Path ciro.exe, README.md, LICENSE, schemas, examples -DestinationPath "../dist/ciro-$($env:ARCHIVE_VERSION)-$($env:TARGET).zip"
           Pop-Location
+      - name: Smoke-test release archive
+        shell: bash
+        run: |
+          mkdir smoke
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            unzip -q dist/*.zip -d smoke
+          else
+            tar -xzf dist/*.tar.gz -C smoke
+          fi
+          test -s smoke/LICENSE
+          smoke/ciro --version
+          smoke/ciro -c smoke/examples/subq.yaml config check
       - name: Upload release archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

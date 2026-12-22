@@ -1,150 +1,94 @@
-mod config;
-mod limits;
+mod cli;
 mod output;
-#[cfg(test)]
-mod schema;
 
-use std::cell::LazyCell;
+use std::env;
 use std::fs;
 use std::io::{self, IsTerminal, Read};
-use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::path::PathBuf;
+use std::process::ExitCode;
 
-use anyhow::{Context, Result, ensure};
-use clap::Parser;
-use config::Config;
-use oi_kit_providers::conversation::message::Message;
-use oi_kit_providers::model::ModelConfig;
+use anyhow::{Context, Result, bail};
+use ciro::{Config, Request};
 
-/// Send one completion request using piped stdin as context.
-#[derive(Parser)]
-#[command(version, about)]
-struct Cli {
-    /// Target as [prompt@]profile.
-    #[arg(required_unless_present_any = ["check_config", "config_path"])]
-    target: Option<String>,
+use cli::{Cli, Command, ConfigCommand, RequestArgs};
+use output::Output;
 
-    /// Literal question. Optional with a system prompt and piped context.
-    question: Option<String>,
-
-    /// Read the question from a UTF-8 file, trimming trailing whitespace.
-    #[arg(short = 'f', long, value_name = "PATH", conflicts_with = "question")]
-    prompt_file: Option<PathBuf>,
-
-    /// Read YAML or JSON from PATH instead of inline CIRO_CONFIG or the user config.
-    #[arg(short, long, value_name = "PATH")]
-    config: Option<PathBuf>,
-
-    /// Print the default user config path without reading the file.
-    #[arg(long, exclusive = true)]
-    config_path: bool,
-
-    /// Validate the configuration offline and exit.
-    #[arg(long, conflicts_with_all = ["target", "question", "prompt_file", "stats"])]
-    check_config: bool,
-
-    /// Validate the request offline without loading credentials or sending it.
-    #[arg(long, conflicts_with = "check_config")]
-    dry: bool,
-
-    /// Write one JSON object on success: the complete answer or a --dry estimate.
-    #[arg(long, conflicts_with = "check_config")]
-    json: bool,
-
-    /// Print usage and elapsed time to stderr, or local token estimates with --dry.
-    #[arg(long)]
-    stats: bool,
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
-    if cli.config_path {
-        println!("{}", Config::default_path()?.display());
-        return Ok(());
-    }
-    let config = Config::load(cli.config)?;
-    if cli.check_config {
-        return Ok(());
-    }
-    let target = cli.target.context("missing target")?;
-    let (profile, system) = config.resolve(&target)?;
-    let question = match cli.prompt_file {
-        Some(path) => read_file(&path)?.trim_end().to_owned(),
-        None => cli.question.unwrap_or_default(),
-    };
-    let mut text = read_context_prefix()?;
-    ensure!(
-        !question.trim().is_empty() || (!system.trim().is_empty() && !text.is_empty()),
-        "provide a question (argument or --prompt-file), or pipe context on stdin with a system prompt"
-    );
-    let mut model = profile.model.clone();
-    set_cache_key(&mut model, system, &text);
-    text.push_str(&question);
-    let output = output::Output {
-        target: &target,
-        profile,
-        json: cli.json,
-        stats: cli.stats,
-    };
-    if profile.limits.requires_estimate() || (cli.dry && (cli.stats || cli.json)) {
-        let estimate = profile.limits.estimate(system, &text, model.max_tokens)?;
-        if cli.dry {
-            return output.preview(estimate);
-        }
-        estimate.check()?;
-    }
-    if cli.dry {
-        return Ok(());
-    }
-    let provider = config.provider(&profile.provider)?;
-    let messages = [Message::user().with_text(text)];
-
-    let start = Instant::now();
-    let stream = provider
-        .stream(&model, system, &messages, &[])
-        .await
-        .with_context(|| format!("failed to start request to provider '{}'", profile.provider))?;
-    output.respond(stream, start).await
-}
-
-fn set_cache_key(model: &mut ModelConfig, system: &str, prefix: &str) {
-    let Some(params) = &mut model.request_params else {
-        return;
-    };
-    let key = LazyCell::new(|| {
-        let mut hash = blake3::Hasher::new();
-        for part in [model.model_name.as_str(), system, prefix] {
-            hash.update(&(part.len() as u64).to_le_bytes());
-            hash.update(part.as_bytes());
-        }
-        hash.finalize().to_hex()
-    });
-    for value in params.values_mut() {
-        if value.as_str() == Some("{cache_key}") {
-            *value = key.as_str().into();
+fn main() -> ExitCode {
+    let cli = Cli::read();
+    let output = Output { json: cli.json };
+    match run(cli, &output) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            output.error(&error);
+            ExitCode::FAILURE
         }
     }
 }
 
-fn read_file(path: &Path) -> Result<String> {
-    fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))
+fn run(cli: Cli, output: &Output) -> Result<()> {
+    if matches!(cli.command, Command::Config(ConfigCommand::Path)) {
+        return output.config_path(&default_path()?);
+    }
+    let config = load_config(cli.config)?;
+    match cli.command {
+        Command::Config(_) => output.config_check(),
+        Command::List(resource) => output.list(resource, &config),
+        Command::Dry(args) => output.dry(prepare(&config, args)?),
+        Command::Ask { request, stats } => {
+            let request = prepare(&config, request)?;
+            tokio::runtime::Runtime::new()?.block_on(output.ask(request, stats))
+        }
+    }
 }
 
-fn read_context_prefix() -> Result<String> {
+fn default_path() -> Result<PathBuf> {
+    Ok(dirs::config_dir()
+        .context("could not resolve user config directory")?
+        .join("ciro/config.yaml"))
+}
+
+fn load_config(path: Option<PathBuf>) -> Result<Config> {
+    let use_default = path.is_none();
+    let path = match path {
+        Some(path) => path,
+        None => match env::var("CIRO_CONFIG") {
+            Ok(text) => {
+                return Config::parse(&text)
+                    .context("invalid CIRO_CONFIG (expected inline YAML or JSON)");
+            }
+            Err(env::VarError::NotPresent) => default_path()?,
+            Err(env::VarError::NotUnicode(_)) => bail!("CIRO_CONFIG is not valid UTF-8"),
+        },
+    };
+    let text = fs::read_to_string(&path).with_context(|| {
+        if use_default {
+            format!(
+                "could not read the default config at {}; create it or pass --config PATH",
+                path.display()
+            )
+        } else {
+            format!("failed to read {}", path.display())
+        }
+    })?;
+    Config::parse(&text).with_context(|| format!("invalid configuration in {}", path.display()))
+}
+
+fn prepare(config: &Config, args: RequestArgs) -> Result<Request<'_>> {
+    let target = config.select(&args.profile, args.prompt.as_deref())?;
+    let question = match args.question_file {
+        Some(path) => fs::read_to_string(&path)
+            .with_context(|| format!("failed to read question file {}", path.display()))?
+            .trim_end()
+            .to_owned(),
+        None => args.question.unwrap_or_default(),
+    };
+    let mut context = String::new();
     let stdin = io::stdin();
-    if stdin.is_terminal() {
-        return Ok(String::new());
+    if !stdin.is_terminal() {
+        stdin
+            .lock()
+            .read_to_string(&mut context)
+            .context("failed to read stdin")?;
     }
-    let mut text = String::from("<context>\n");
-    let start = text.len();
-    stdin
-        .lock()
-        .read_to_string(&mut text)
-        .context("failed to read stdin")?;
-    if text[start..].trim().is_empty() {
-        return Ok(String::new());
-    }
-    text.push_str("\n</context>\n\n");
-    Ok(text)
+    Ok(target.prepare(context, &question)?)
 }

@@ -96,12 +96,45 @@
               "type": "string"
             },
             "request_params": {
-              "description": "Provider-specific parameters. Use \"{cache_key}\" for the stable prefix digest.",
+              "description": "Provider-specific parameters. Use \"{cache_key}\" for the stable prefix digest and model.max_tokens for output caps.",
               "type": [
                 "object",
                 "null"
               ],
-              "additionalProperties": true
+              "additionalProperties": true,
+              "not": {
+                "type": "object",
+                "anyOf": [
+                  {
+                    "required": [
+                      "max_tokens"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "max_completion_tokens"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "max_output_tokens"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "options": {
+                        "type": "object",
+                        "required": [
+                          "num_predict"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "options"
+                    ]
+                  }
+                ]
+              }
             },
             "temperature": {
               "description": "Sampling temperature, if supported by the model.",

@@ -5,8 +5,8 @@ use anyhow::{Context, Result};
 use schemars::{JsonSchema, generate::SchemaSettings, schema_for};
 use serde_json::Value;
 
-use crate::config::{Config, Profile};
-use crate::output::Report;
+use crate::config::{Definitions, Profile};
+use crate::report::Report;
 
 /// Provider-reported token counts. Missing counts are null, not zero.
 #[allow(dead_code)]
@@ -22,6 +22,7 @@ pub struct Usage {
 // Editor hints for the upstream types, not a second runtime parser. Keep these objects open.
 #[allow(dead_code)]
 #[derive(JsonSchema)]
+#[schemars(extend("not" = {"anyOf": [{"required": ["models"]}, {"required": ["dynamic_models"]}]}))]
 pub struct Provider {
     /// Provider identifier used by the upstream client.
     name: String,
@@ -37,23 +38,10 @@ pub struct Provider {
     /// Fail if the configured credential environment variable is missing.
     #[serde(default = "default_requires_auth")]
     requires_auth: bool,
-    /// Use the static models list instead of discovery when false.
-    dynamic_models: Option<bool>,
-    /// Static model definitions. May be empty unless dynamic_models is false.
-    models: Vec<ProviderModel>,
 }
 
 fn default_requires_auth() -> bool {
     true
-}
-
-#[allow(dead_code)]
-#[derive(JsonSchema)]
-struct ProviderModel {
-    /// Model identifier as accepted by the provider.
-    name: String,
-    /// Provider-specific parameters for this model.
-    request_params: Option<serde_json::Map<String, Value>>,
 }
 
 #[allow(dead_code)]
@@ -71,7 +59,12 @@ pub enum Model {
         temperature: Option<f32>,
         #[serde(default)]
         toolshim: bool,
-        /// Provider-specific parameters. Use "{cache_key}" for the stable prefix digest.
+        /// Provider-specific parameters. Use "{cache_key}" for the stable prefix digest and model.max_tokens for output caps.
+        #[schemars(extend("not" = {"type": "object", "anyOf": [
+            {"required": ["max_tokens"]}, {"required": ["max_completion_tokens"]},
+            {"required": ["max_output_tokens"]},
+            {"required": ["options"], "properties": {"options": {"type": "object", "required": ["num_predict"]}}}
+        ]}))]
         request_params: Option<serde_json::Map<String, Value>>,
     },
 }
@@ -80,7 +73,7 @@ const SCHEMAS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schemas");
 
 fn schemas() -> Result<Vec<(PathBuf, String)>> {
     [
-        ("config", schema_for!(Config)),
+        ("config", schema_for!(Definitions)),
         ("profile", schema_for!(Profile)),
         ("provider", schema_for!(Provider)),
         ("prompt", schema_for!(String)),

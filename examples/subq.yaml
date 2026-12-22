@@ -6,8 +6,6 @@ providers:
     engine: openai
     base_url: https://api.subq.ai/v1
     api_key_env: SUBQ_API_KEY
-    models:
-      - name: &savant subq-savant-1.5
 
 profiles:
   savant:
@@ -18,7 +16,7 @@ profiles:
       output: 128000
       margin_percent: 15
     model:
-      model_name: *savant
+      model_name: &savant subq-savant-1.5
       request_params: &params
         prompt_cache_key: "{cache_key}"
   brief:
