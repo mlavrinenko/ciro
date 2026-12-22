@@ -19,4 +19,4 @@ pub mod report;
 
 pub use config::Config;
 pub use limits::{Estimate, Limits};
-pub use request::{Error, Request, Selection, Stats, Target};
+pub use request::{Error, Request, Selection, Stats, Target, Usage};

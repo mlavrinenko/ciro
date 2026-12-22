@@ -86,6 +86,36 @@ pub(crate) struct Profile {
     system: String,
 }
 
+impl Profile {
+    fn validate(&mut self, name: &str) -> Result<()> {
+        ensure!(
+            !self.model.model_name.trim().is_empty(),
+            "empty model in profile '{name}'"
+        );
+        // The upstream adapter merges request_params after applying model.max_tokens.
+        if let Some(params) = &self.model.request_params {
+            for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+                ensure!(
+                    !params.contains_key(key),
+                    "profile '{name}': use model.max_tokens instead of request_params.{key}"
+                );
+            }
+            ensure!(
+                params
+                    .get("options")
+                    .and_then(|v| v.get("num_predict"))
+                    .is_none(),
+                "profile '{name}': use model.max_tokens instead of request_params.options.num_predict"
+            );
+        }
+        self.model.max_tokens = self
+            .limits
+            .max_tokens(self.model.max_tokens)
+            .with_context(|| format!("invalid limits in profile '{name}'"))?;
+        Ok(())
+    }
+}
+
 fn deserialize_model<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ModelConfig, D::Error> {
     let mut value = Value::deserialize(deserializer)?;
     if let Value::String(name) = value {
@@ -116,33 +146,11 @@ impl Config {
         ensure!(!config.profiles.is_empty(), "no profiles configured");
         for (name, profile) in &mut config.profiles {
             ensure!(valid_name(name), "invalid profile name '{name}'");
-            // The upstream adapter merges request_params after applying model.max_tokens.
-            if let Some(params) = &profile.model.request_params {
-                for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
-                    ensure!(
-                        !params.contains_key(key),
-                        "profile '{name}': use model.max_tokens instead of request_params.{key}"
-                    );
-                }
-                ensure!(
-                    !params
-                        .get("options")
-                        .is_some_and(|options| options.get("num_predict").is_some()),
-                    "profile '{name}': use model.max_tokens instead of request_params.options.num_predict"
-                );
-            }
-            profile.model.max_tokens = profile
-                .limits
-                .max_tokens(profile.model.max_tokens)
-                .with_context(|| format!("invalid limits in profile '{name}'"))?;
+            profile.validate(name)?;
             ensure!(
                 config.providers.contains_key(&profile.provider),
                 "profile '{name}' references unknown provider '{}'",
                 profile.provider
-            );
-            ensure!(
-                !profile.model.model_name.trim().is_empty(),
-                "empty model in profile '{name}'"
             );
         }
         for name in config.prompts.keys() {

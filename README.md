@@ -5,7 +5,7 @@ Context in, response out. [Example config](examples/subq.yaml) · [Config schema
 ```bash
 cargo install --locked --git https://github.com/mlavrinenko/ciro ciro
 source <(CIRO_COMPLETE=bash ciro)  # optional
-export CIRO_CONFIG="$(cat examples/subq.yaml)"
+export CIRO_CONFIG="$(cat examples/subq.yaml)"  # from a ciro checkout
 git diff | ciro dry savant -p review
 git diff | ciro ask savant -p review --stats  # requires SUBQ_API_KEY
 ```

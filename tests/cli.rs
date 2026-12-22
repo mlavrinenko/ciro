@@ -878,14 +878,15 @@ fn zero_or_inconsistent_input_has_no_cache_percentage_and_unknown_stats_are_na()
 fn stable_prefix_across_processes_and_usage_only_on_stderr() {
     let usage = json!({"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12,
         "prompt_tokens_details": {"cached_tokens": 8}});
-    let (a, stats) = request(&["ask", "--stats", "p", "src/main.rs"], "    code", usage);
+    let context = "    code 🦀";
+    let (a, stats) = request(&["ask", "--stats", "p", "src/main.rs"], context, usage);
     assert!(stats.contains("Input: 10  Cached: 8 (80.0%)  Output: 2"));
     assert_eq!(a["fixed"], "literal");
     assert_eq!(a["max_tokens"], 512);
-    let content = "<context>\n    code\n</context>\n\nsrc/main.rs";
+    let content = "<context>\n    code 🦀\n</context>\n\nsrc/main.rs";
     assert_eq!(a["messages"][1]["content"], content);
     let args = ["ask", "p", "--question-file", "src/main.rs"];
-    let (b, stderr) = request(&args, "    code", Value::Null);
+    let (b, stderr) = request(&args, context, Value::Null);
     assert!(stderr.is_empty());
     let content = b["messages"][1]["content"].as_str().unwrap();
     assert!(content.ends_with(include_str!("../src/main.rs").trim_end()));
@@ -894,7 +895,7 @@ fn stable_prefix_across_processes_and_usage_only_on_stderr() {
     assert_eq!(a["custom_key"], b["custom_key"]);
     let (c, stats) = request(
         &["ask", "--stats", "p", "-p", "review"],
-        "    code",
+        context,
         Value::Null,
     );
     assert!(stats.contains("Cached: n/a"));

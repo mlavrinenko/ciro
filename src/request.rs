@@ -2,14 +2,15 @@ use std::cell::LazyCell;
 use std::time::{Duration, Instant};
 
 use futures::TryStreamExt;
-use oi_kit_providers::conversation::{message::Message, token_usage::Usage};
+use oi_kit_providers::conversation::{message::Message, token_usage::Usage as ProviderUsage};
 use oi_kit_providers::model::ModelConfig;
 use serde::Serialize;
 
+use crate::Estimate;
 use crate::config::{Connection, Profile};
-use crate::{Estimate, Limits};
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("unknown profile '{0}'")]
     UnknownProfile(String),
@@ -61,6 +62,17 @@ pub struct Selection<'a> {
     pub model: &'a str,
 }
 
+/// Provider-reported token counts. Missing counts are null, not zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Usage {
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub total_tokens: Option<i64>,
+    pub cache_read_input_tokens: Option<i64>,
+    pub cache_write_input_tokens: Option<i64>,
+}
+
 #[derive(Debug)]
 pub struct Stats {
     pub usage: Usage,
@@ -69,15 +81,13 @@ pub struct Stats {
 
 /// A prepared message. Only [`Request::ask`] resolves credentials and sends it.
 pub struct Request<'a> {
-    selection: Selection<'a>,
-    connection: &'a Connection,
-    limits: &'a Limits,
-    model: ModelConfig,
-    system: &'a str,
+    target: Target<'a>,
     text: String,
+    prefix_len: usize,
 }
 
 /// A validated profile and prompt, ready to receive input.
+#[derive(Clone, Copy)]
 pub struct Target<'a> {
     pub(crate) selection: Selection<'a>,
     pub(crate) profile: &'a Profile,
@@ -86,40 +96,37 @@ pub struct Target<'a> {
 }
 
 impl<'a> Target<'a> {
-    pub fn prepare(&self, mut context: String, question: &str) -> Result<Request<'a>, Error> {
-        let system = self.system;
+    pub fn prepare(self, mut context: String, question: &str) -> Result<Request<'a>, Error> {
         if context.trim().is_empty() {
             context.clear();
         } else {
             context.insert_str(0, "<context>\n");
             context.push_str("\n</context>\n\n");
         }
-        if question.trim().is_empty() && (system.trim().is_empty() || context.is_empty()) {
+        if question.trim().is_empty() && (self.system.trim().is_empty() || context.is_empty()) {
             return Err(Error::MissingQuestion);
         }
-        let mut model = self.profile.model.clone();
-        set_cache_key(&mut model, system, &context);
+        let prefix_len = context.len();
         context.push_str(question);
         Ok(Request {
-            selection: self.selection,
-            connection: self.connection,
-            limits: &self.profile.limits,
-            model,
-            system,
+            target: self,
             text: context,
+            prefix_len,
         })
     }
 }
 
 impl<'a> Request<'a> {
     pub fn selection(&self) -> Selection<'a> {
-        self.selection
+        self.target.selection
     }
 
     /// Estimate locally, including for over-budget requests. Call [`Estimate::check`] to validate.
     pub fn estimate(&self) -> Result<Estimate<'a>, Error> {
-        self.limits
-            .estimate(self.system, &self.text, self.model.max_tokens)
+        let profile = self.target.profile;
+        profile
+            .limits
+            .estimate(self.target.system, &self.text, profile.model.max_tokens)
             .map_err(Error::Estimate)
     }
 
@@ -128,27 +135,30 @@ impl<'a> Request<'a> {
         self,
         mut on_text: impl FnMut(&str) -> anyhow::Result<()>,
     ) -> Result<Stats, Error> {
-        if self.limits.requires_estimate() {
+        let target = self.target;
+        if target.profile.limits.requires_estimate() {
             self.estimate()?.check()?;
         }
-        let name = self.selection.provider;
-        let provider = self
+        let name = target.selection.provider;
+        let provider = target
             .connection
             .connect()
             .map_err(|source| Error::Provider {
                 name: name.into(),
                 source,
             })?;
+        let mut model = target.profile.model.clone();
+        set_cache_key(&mut model, target.system, &self.text[..self.prefix_len]);
         let messages = [Message::user().with_text(self.text)];
         let start = Instant::now();
         let mut stream = provider
-            .stream(&self.model, self.system, &messages, &[])
+            .stream(&model, target.system, &messages, &[])
             .await
             .map_err(|source| Error::Start {
                 name: name.into(),
                 source: source.into(),
             })?;
-        let mut usage = Usage::default();
+        let mut usage = ProviderUsage::default();
         let mut has_text = false;
         let mut truncated = false;
         while let Some((message, report)) = stream
@@ -169,7 +179,13 @@ impl<'a> Request<'a> {
             }
         }
         let stats = Stats {
-            usage,
+            usage: Usage {
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                total_tokens: usage.total_tokens,
+                cache_read_input_tokens: usage.cache_read_input_tokens,
+                cache_write_input_tokens: usage.cache_write_input_tokens,
+            },
             elapsed: start.elapsed(),
         };
         if truncated {

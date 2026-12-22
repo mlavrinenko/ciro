@@ -1,9 +1,8 @@
 //! Serializable reports for clients that need a single, self-contained result.
 
-use oi_kit_providers::conversation::token_usage::Usage;
 use serde::Serialize;
 
-use crate::{Error, Estimate, Selection};
+use crate::{Error, Estimate, Selection, Usage};
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -32,6 +31,7 @@ pub struct PromptInfo<'a> {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Report<'a> {
     Dry {
         #[serde(flatten)]
@@ -42,7 +42,6 @@ pub enum Report<'a> {
         #[serde(flatten)]
         selection: Selection<'a>,
         text: String,
-        #[cfg_attr(test, schemars(with = "crate::schema::Usage"))]
         usage: Usage,
         duration_ms: u128,
     },
@@ -71,6 +70,7 @@ pub enum Report<'a> {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ErrorCode {
     InvalidConfig,
     IoError,

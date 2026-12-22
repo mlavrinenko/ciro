@@ -36,7 +36,10 @@ fn run(cli: Cli, output: &Output) -> Result<()> {
         Command::Dry(args) => output.dry(prepare(&config, args)?),
         Command::Ask { request, stats } => {
             let request = prepare(&config, request)?;
-            tokio::runtime::Runtime::new()?.block_on(output.ask(request, stats))
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(output.ask(request, stats))
         }
     }
 }

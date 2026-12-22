@@ -5,19 +5,8 @@ use anyhow::{Context, Result};
 use schemars::{JsonSchema, generate::SchemaSettings, schema_for};
 use serde_json::Value;
 
-use crate::config::{Definitions, Profile};
+use crate::config::Definitions;
 use crate::report::Report;
-
-/// Provider-reported token counts. Missing counts are null, not zero.
-#[allow(dead_code)]
-#[derive(JsonSchema)]
-pub struct Usage {
-    input_tokens: Option<i64>,
-    output_tokens: Option<i64>,
-    total_tokens: Option<i64>,
-    cache_read_input_tokens: Option<i64>,
-    cache_write_input_tokens: Option<i64>,
-}
 
 // Editor hints for the upstream types, not a second runtime parser. Keep these objects open.
 #[allow(dead_code)]
@@ -74,9 +63,6 @@ const SCHEMAS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schemas");
 fn schemas() -> Result<Vec<(PathBuf, String)>> {
     [
         ("config", schema_for!(Definitions)),
-        ("profile", schema_for!(Profile)),
-        ("provider", schema_for!(Provider)),
-        ("prompt", schema_for!(String)),
         (
             "output",
             SchemaSettings::default()
