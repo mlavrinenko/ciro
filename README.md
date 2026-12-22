@@ -25,14 +25,18 @@ cargo install --locked --git https://github.com/mlavrinenko/ciro ciro
 
 The `mlavrinenko` Cachix cache provides `x86_64-linux` builds from `main`. If Nix already trusts and uses this cache, no additional setup is needed.
 
-Export `SUBQ_API_KEY` and save [the example](examples/subq.yaml) at the path printed by `ciro --config-path`. Or supply a [YAML or JSON config](schemas/config.schema.json) via `--config PATH` or `CIRO_CONFIG` (contents).
+Export `SUBQ_API_KEY` and save [the example](examples/subq.yaml) at the path printed by `ciro --config-path`. To override it, set `CIRO_CONFIG` to the [YAML or JSON](schemas/config.schema.json) itself, not a path. `--config PATH` takes precedence over both.
+
+`ciro --check-config` validates all definitions offline. Provider, profile and prompt keys must be nonempty and contain neither whitespace nor `@`. Only a live request resolves the selected provider’s credentials.
 
 ```sh
 git diff | ciro review@savant
 ciro savant -f question.md < context.txt
 ```
 
-Any UTF-8 pipe works. Each request sends the full context before the question so providers can reuse the prefix. Answers stream to stdout; `--stats` goes to stderr. Optional profile `limits` enforce local token budgets.
+Pass a literal question or use `-f PATH` to read one from a UTF-8 file (trailing whitespace is trimmed). You can omit the question only when you pipe nonblank context and supply a system prompt, either in the profile or with `PROMPT@PROFILE`.
+
+ciro reads the full UTF-8 input into memory and sends it before the question so providers can reuse the prefix. Profile `limits` check token budgets, not memory use. Answers stream to stdout; `--stats` reports usage on stderr even if the answer is blank or truncated. Both cases exit with an error.
 
 ## Preview a request offline
 

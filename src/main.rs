@@ -3,8 +3,9 @@ mod limits;
 #[cfg(test)]
 mod schema;
 
+use std::cell::LazyCell;
 use std::fs;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -27,11 +28,11 @@ struct Cli {
     /// Literal question. Optional with a system prompt and piped context.
     question: Option<String>,
 
-    /// Read the question from a UTF-8 file instead.
+    /// Read the question from a UTF-8 file, trimming trailing whitespace.
     #[arg(short = 'f', long, value_name = "PATH", conflicts_with = "question")]
     prompt_file: Option<PathBuf>,
 
-    /// Read only this YAML or JSON config, overriding CIRO_CONFIG and user config.
+    /// Read YAML or JSON from PATH instead of inline CIRO_CONFIG or the user config.
     #[arg(short, long, value_name = "PATH")]
     config: Option<PathBuf>,
 
@@ -60,27 +61,26 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let config = Config::load(cli.config)?;
-    let Some(target) = cli.target else {
+    if cli.check_config {
         return Ok(());
-    };
+    }
+    let target = cli.target.context("missing target")?;
     let (profile, system) = config.resolve(&target)?;
     let question = match cli.prompt_file {
         Some(path) => read_file(&path)?.trim_end().to_owned(),
         None => cli.question.unwrap_or_default(),
     };
+    let mut text = read_context_prefix()?;
     ensure!(
-        !question.trim().is_empty() || !system.trim().is_empty(),
-        "provide a question, --prompt-file, or a system prompt"
+        !question.trim().is_empty() || (!system.trim().is_empty() && !text.is_empty()),
+        "provide a question (argument or --prompt-file), or pipe context on stdin with a system prompt"
     );
     let mut model = profile.model.clone();
-    let text = user_message(&mut model, system, &read_context()?, &question);
-    ensure!(
-        !text.trim().is_empty(),
-        "provide a question or pipe context on stdin"
-    );
+    set_cache_key(&mut model, system, &text);
+    text.push_str(&question);
     let preview = cli.dry && cli.stats;
     if preview || profile.limits.requires_estimate() {
-        let estimate = profile.limits.estimate(system, &text, model.max_tokens);
+        let estimate = profile.limits.estimate(system, &text, model.max_tokens)?;
         if preview {
             eprintln!("Dry run: {target} ({})\n{estimate}", model.model_name);
         }
@@ -93,39 +93,42 @@ async fn main() -> Result<()> {
     let messages = [Message::user().with_text(text)];
 
     let start = Instant::now();
-    let stream = provider.stream(&model, system, &messages, &[]).await?;
+    let stream = provider
+        .stream(&model, system, &messages, &[])
+        .await
+        .with_context(|| format!("failed to start request to provider '{}'", profile.provider))?;
     write_response(stream, cli.stats, start).await
 }
 
-fn user_message(model: &mut ModelConfig, system: &str, context: &str, question: &str) -> String {
-    let mut prefix = if context.trim().is_empty() {
-        String::new()
-    } else {
-        format!("<context>\n{context}\n</context>\n\n")
+fn set_cache_key(model: &mut ModelConfig, system: &str, prefix: &str) {
+    let Some(params) = &mut model.request_params else {
+        return;
     };
-    if let Some(params) = &mut model.request_params {
-        for value in params
-            .values_mut()
-            .filter(|v| v.as_str() == Some("{cache_key}"))
-        {
-            let mut hash = blake3::Hasher::new();
-            for part in [model.model_name.as_str(), system, &prefix] {
-                hash.update(&(part.len() as u64).to_le_bytes());
-                hash.update(part.as_bytes());
-            }
-            *value = hash.finalize().to_hex().to_string().into();
+    let key = LazyCell::new(|| {
+        let mut hash = blake3::Hasher::new();
+        for part in [model.model_name.as_str(), system, prefix] {
+            hash.update(&(part.len() as u64).to_le_bytes());
+            hash.update(part.as_bytes());
+        }
+        hash.finalize().to_hex()
+    });
+    for value in params.values_mut() {
+        if value.as_str() == Some("{cache_key}") {
+            *value = key.as_str().into();
         }
     }
-    prefix.push_str(question);
-    prefix
 }
 
 async fn write_response(mut stream: MessageStream, show_stats: bool, start: Instant) -> Result<()> {
-    let mut stdout = io::stdout().lock();
+    let mut stdout = io::stdout();
     let mut usage = Usage::default();
-    let mut wrote_text = false;
+    let mut has_text = false;
     let mut truncated = false;
-    while let Some((message, report)) = stream.try_next().await? {
+    while let Some((message, report)) = stream
+        .try_next()
+        .await
+        .context("failed to stream provider response")?
+    {
         if let Some(report) = report {
             usage = report.usage;
         }
@@ -133,14 +136,16 @@ async fn write_response(mut stream: MessageStream, show_stats: bool, start: Inst
             truncated |= message.metadata.output_token_limit_reached;
             let text = message.as_concat_text();
             if !text.is_empty() {
-                stdout.write_all(text.as_bytes())?;
-                stdout.flush()?;
-                wrote_text = true;
+                stdout
+                    .write_all(text.as_bytes())
+                    .context("failed to write response to stdout")?;
+                stdout.flush().context("failed to flush stdout")?;
+                has_text |= !text.trim().is_empty();
             }
         }
     }
     if show_stats {
-        if wrote_text && stdout.is_terminal() && io::stderr().is_terminal() {
+        if has_text && stdout.is_terminal() && io::stderr().is_terminal() {
             eprintln!();
         }
         eprintln!(
@@ -153,14 +158,14 @@ async fn write_response(mut stream: MessageStream, show_stats: bool, start: Inst
         !truncated,
         "provider reached the output token limit; the answer is incomplete"
     );
-    ensure!(wrote_text, "provider returned no text");
+    ensure!(has_text, "provider returned no text");
     Ok(())
 }
 
 fn stats(usage: Usage) -> String {
     let count = |value: Option<i64>| value.map_or_else(|| "n/a".into(), |n| n.to_string());
     let cached = match (usage.cache_read_input_tokens, usage.input_tokens) {
-        (Some(cached), Some(total)) if total > 0 => {
+        (Some(cached), Some(total)) if total > 0 && (0..=total).contains(&cached) => {
             format!("{cached} ({:.1}%)", 100.0 * cached as f64 / total as f64)
         }
         (cached, _) => count(cached),
@@ -176,10 +181,20 @@ fn read_file(path: &Path) -> Result<String> {
     fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))
 }
 
-fn read_context() -> Result<String> {
+fn read_context_prefix() -> Result<String> {
     let stdin = io::stdin();
     if stdin.is_terminal() {
         return Ok(String::new());
     }
-    io::read_to_string(stdin.lock()).context("failed to read stdin")
+    let mut text = String::from("<context>\n");
+    let start = text.len();
+    stdin
+        .lock()
+        .read_to_string(&mut text)
+        .context("failed to read stdin")?;
+    if text[start..].trim().is_empty() {
+        return Ok(String::new());
+    }
+    text.push_str("\n</context>\n\n");
+    Ok(text)
 }

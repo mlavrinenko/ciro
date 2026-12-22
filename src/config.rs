@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use oi_kit_providers::base::Provider;
 use oi_kit_providers::declarative::{EnvKeyResolver, deserialize_provider_config, from_json};
 use oi_kit_providers::model::ModelConfig;
@@ -20,12 +20,34 @@ pub struct Config {
     _schema: Option<String>,
     /// Named Goose declarative provider definitions.
     #[cfg_attr(test, schemars(with = "BTreeMap<String, crate::schema::Provider>"))]
-    providers: BTreeMap<String, Value>,
+    providers: BTreeMap<String, ProviderJson>,
     /// The targets available as `ciro PROFILE`.
     profiles: BTreeMap<String, Profile>,
     /// System prompt overrides selected with `ciro PROMPT@PROFILE`.
     #[serde(default)]
     prompts: BTreeMap<String, String>,
+}
+
+// Keep the same JSON for offline checks and from_json, which also resolves the environment.
+// Upstream distinguishes omitted fields from explicit defaults.
+struct ProviderJson(String);
+
+impl<'de> Deserialize<'de> for ProviderJson {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self(Value::deserialize(deserializer)?.to_string()))
+    }
+}
+
+impl ProviderJson {
+    fn validate(&self) -> Result<()> {
+        let provider = deserialize_provider_config(&self.0)?;
+        provider.validate_auth()?;
+        ensure!(
+            provider.dynamic_models != Some(false) || !provider.models.is_empty(),
+            "dynamic_models: false requires at least one entry in models"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -54,7 +76,7 @@ fn deserialize_model<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model
         // Upstream requires this field on deserialization, but defaults it to false in new().
         fields.entry("toolshim").or_insert(Value::Bool(false));
     }
-    serde_json::from_value(value).map_err(de::Error::custom)
+    serde_path_to_error::deserialize(value).map_err(de::Error::custom)
 }
 
 impl Config {
@@ -68,9 +90,12 @@ impl Config {
         let path = match path {
             Some(path) => path,
             None => match env::var("CIRO_CONFIG") {
-                Ok(text) => return Self::parse(&text).context("invalid CIRO_CONFIG"),
+                Ok(text) => {
+                    return Self::parse(&text)
+                        .context("invalid CIRO_CONFIG (expected inline YAML or JSON)");
+                }
                 Err(env::VarError::NotPresent) => Self::default_path()?,
-                Err(error) => return Err(error).context("invalid CIRO_CONFIG"),
+                Err(env::VarError::NotUnicode(_)) => bail!("CIRO_CONFIG is not valid UTF-8"),
             },
         };
         Self::parse(&crate::read_file(&path)?)
@@ -79,18 +104,18 @@ impl Config {
 
     fn parse(text: &str) -> Result<Self> {
         let mut config: Self = serde_saphyr::from_str(text)?;
-        for (name, value) in &config.providers {
-            // Preserve the original JSON for from_json: upstream distinguishes missing fields from defaults.
-            let provider = deserialize_provider_config(&value.to_string())
+        for (name, provider) in &config.providers {
+            ensure!(valid_name(name), "invalid provider name '{name}'");
+            provider
+                .validate()
                 .with_context(|| format!("invalid provider '{name}'"))?;
-            provider.validate_auth()?;
         }
         ensure!(!config.profiles.is_empty(), "no profiles configured");
         for (name, profile) in &mut config.profiles {
-            check_name("profile", name)?;
-            profile
+            ensure!(valid_name(name), "invalid profile name '{name}'");
+            profile.model.max_tokens = profile
                 .limits
-                .apply(&mut profile.model.max_tokens)
+                .max_tokens(profile.model.max_tokens)
                 .with_context(|| format!("invalid limits in profile '{name}'"))?;
             ensure!(
                 config.providers.contains_key(&profile.provider),
@@ -103,7 +128,7 @@ impl Config {
             );
         }
         for name in config.prompts.keys() {
-            check_name("prompt", name)?;
+            ensure!(valid_name(name), "invalid prompt name '{name}'");
         }
         Ok(config)
     }
@@ -113,6 +138,10 @@ impl Config {
             Some((prompt, name)) => (Some(prompt), name),
             None => (None, target),
         };
+        ensure!(
+            valid_name(name) && prompt.is_none_or(valid_name),
+            "invalid target '{target}': expected [prompt@]profile"
+        );
         let profile = self
             .profiles
             .get(name)
@@ -128,15 +157,27 @@ impl Config {
     }
 
     pub fn provider(&self, name: &str) -> Result<Box<dyn Provider>> {
-        from_json(&self.providers[name].to_string(), None, EnvKeyResolver)
+        let ProviderJson(json) = self
+            .providers
+            .get(name)
+            .with_context(|| format!("unknown provider '{name}'"))?;
+        from_json(json, None, EnvKeyResolver)
             .with_context(|| format!("failed to load provider '{name}'"))
     }
 }
 
-fn check_name(kind: &str, name: &str) -> Result<()> {
-    ensure!(
-        !name.trim().is_empty() && !name.contains('@'),
-        "invalid {kind} name '{name}'"
-    );
-    Ok(())
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('@') && !name.contains(char::is_whitespace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_provider_is_a_lookup_error() {
+        let config = Config::parse(include_str!("../examples/subq.yaml")).unwrap();
+        let error = config.provider("missing").err().unwrap();
+        assert_eq!(error.to_string(), "unknown provider 'missing'");
+    }
 }

@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -13,6 +13,14 @@ fn ciro() -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
+}
+
+fn spawn(cmd: &mut Command, context: &str) -> Child {
+    let mut child = cmd.spawn().unwrap();
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(context.as_bytes()).unwrap();
+    }
+    child
 }
 
 const EXAMPLE: &str = include_str!("../examples/subq.yaml");
@@ -61,7 +69,7 @@ fn non_utf8_config_is_not_treated_as_missing() {
         ciro()
             .env("CIRO_CONFIG", std::ffi::OsStr::from_bytes(b"\xff"))
             .arg("--check-config"),
-        "invalid CIRO_CONFIG",
+        "CIRO_CONFIG is not valid UTF-8",
     );
 }
 
@@ -112,12 +120,12 @@ fn dry_stats_count_the_full_message_without_limits() {
     let yaml = EXAMPLE
         .replace("    limits: *limits", "")
         .replace("      max_tokens: 1024", "");
-    let mut child = ciro()
-        .env("CIRO_CONFIG", yaml)
-        .args(["--dry", "--stats", "review@brief", "hello"])
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(b"code").unwrap();
+    let child = spawn(
+        ciro()
+            .env("CIRO_CONFIG", yaml)
+            .args(["--dry", "--stats", "review@brief", "hello"]),
+        "code",
+    );
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty());
@@ -169,7 +177,19 @@ fn file_wins_over_environment_without_credentials() {
 fn invalid_explicit_sources_never_fall_back() {
     for (from, to, expected) in [
         ("provider: subq", "provider: unknown", "unknown provider"),
-        ("engine: openai", "engine: nonexistent", "invalid provider"),
+        (
+            "engine: openai",
+            "engine: nonexistent",
+            "invalid provider 'subq'",
+        ),
+        ("  subq:", "  '':", "invalid provider name"),
+        ("brief:", "' brief':", "invalid profile name"),
+        ("review:", "'code review':", "invalid prompt name"),
+        (
+            "max_tokens: 1024",
+            "max_tokens: nope",
+            "max_tokens: invalid type",
+        ),
         ("provider: subq", "typo: subq", "typo"),
         ("model_name: *savant", "typo: *savant", "model_name"),
         ("model_name: *savant", "model_name: ' '", "empty model"),
@@ -217,6 +237,47 @@ fn invalid_explicit_sources_never_fall_back() {
 }
 
 #[test]
+fn offline_checks_identify_invalid_unused_providers_by_key() {
+    let mut config: Value = serde_saphyr::from_str(EXAMPLE).unwrap();
+    let mut conflicting_auth = config["providers"]["subq"].clone();
+    let mut empty_catalog = conflicting_auth.clone();
+    conflicting_auth["auth"] = json!({"command": "unused"});
+    empty_catalog["dynamic_models"] = json!(false);
+    empty_catalog["models"] = json!([]);
+    for invalid in [conflicting_auth, empty_catalog] {
+        config["providers"]["other"] = invalid;
+        fails(
+            ciro()
+                .env("CIRO_CONFIG", config.to_string())
+                .arg("--check-config"),
+            "invalid provider 'other'",
+        );
+    }
+}
+
+#[test]
+fn omitting_the_question_requires_both_instructions_and_context() {
+    for (target, context, success) in [
+        ("savant", "code", false),
+        ("review@savant", " \n", false),
+        ("review@savant", "code", true),
+    ] {
+        let child = spawn(
+            ciro().env("CIRO_CONFIG", EXAMPLE).args(["--dry", target]),
+            context,
+        );
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.success(), success, "{output:?}");
+        if !success {
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("pipe context on stdin with a system prompt")
+            );
+        }
+    }
+}
+
+#[test]
 fn request_errors_identify_the_failing_stage() {
     for (args, expected) in [
         (&["savant"][..], "provide a question"),
@@ -229,6 +290,9 @@ fn request_errors_identify_the_failing_stage() {
             &["savant", "-f", "missing.txt"],
             "failed to read missing.txt",
         ),
+        (&["@savant"], "invalid target"),
+        (&["review@"], "invalid target"),
+        (&["review@@savant"], "invalid target"),
         (&["missing@savant"], "unknown prompt 'missing'"),
         (&["missing"], "unknown profile 'missing'"),
         (&["savant", "question"], "failed to load provider 'subq'"),
@@ -238,45 +302,102 @@ fn request_errors_identify_the_failing_stage() {
 }
 
 fn exchange(cmd: &mut Command, context: &str, events: &[Value]) -> (Value, Output) {
+    let data: String = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    let response = Response::from_string(data + "data: [DONE]\n\n")
+        .with_header(Header::from_bytes("Content-Type", "text/event-stream").unwrap());
+    exchange_response(cmd, context, response)
+}
+
+fn exchange_response(
+    cmd: &mut Command,
+    context: &str,
+    response: Response<impl std::io::Read>,
+) -> (Value, Output) {
     let server = Server::http("127.0.0.1:0").unwrap();
     let config = json!({
         "providers": {"local": {
             "name": "local", "display_name": "Test", "engine": "openai_compatible",
             "base_url": format!("http://{}/v1", server.server_addr()),
-            "models": [], "requires_auth": false, "future_field": true
+            "models": [], "requires_auth": false, "timeout_seconds": 5, "future_field": true
         }},
         "profiles": {
             "plain": {"provider": "local", "model": "example"},
             "p": {"provider": "local", "model": {
                 "model_name": "example", "max_tokens": 512, "future_field": true,
-                "request_params": {"custom_key": "{cache_key}", "fixed": "literal"}
+                "request_params": {"custom_key": "{cache_key}", "second_key": "{cache_key}", "fixed": "literal"}
             }}
         },
         "prompts": {"review": "Review the code."}
     });
-    let mut child = cmd
-        .env("CIRO_CONFIG", config.to_string())
-        .env("NO_PROXY", "*")
-        .spawn()
-        .unwrap();
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(context.as_bytes()).unwrap();
-    }
+    cmd.env("CIRO_CONFIG", config.to_string())
+        .env("NO_PROXY", "*");
+    let mut child = spawn(cmd, context);
     let Some(mut req) = server.recv_timeout(Duration::from_secs(10)).unwrap() else {
         let _ = child.kill();
         panic!("no local request: {:?}", child.wait_with_output().unwrap());
     };
     let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
-    let data: String = events
-        .iter()
-        .map(|event| format!("data: {event}\n\n"))
-        .collect();
-    req.respond(
-        Response::from_string(data + "data: [DONE]\n\n")
-            .with_header(Header::from_bytes("Content-Type", "text/event-stream").unwrap()),
-    )
-    .unwrap();
+    req.respond(response).unwrap();
     (body, child.wait_with_output().unwrap())
+}
+
+#[test]
+fn request_failure_names_the_provider() {
+    let (_, output) = exchange_response(
+        ciro().args(["plain", "question"]),
+        "",
+        Response::from_string(r#"{"error":{"message":"too much context"}}"#).with_status_code(413),
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("failed to start request to provider 'local'"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("too much context"), "{stderr}");
+}
+
+#[test]
+fn stream_failure_preserves_partial_output_and_error() {
+    let (_, output) = exchange(
+        ciro().args(["plain", "question"]),
+        "",
+        &[
+            json!({"choices":[{"index":0,"delta":{"content":"partial"}}]}),
+            json!({"error":{"message":"stream interrupted"}}),
+        ],
+    );
+    assert!(!output.status.success());
+    assert_eq!(output.stdout, b"partial");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("failed to stream provider response"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("stream interrupted"), "{stderr}");
+}
+
+#[test]
+fn whitespace_is_streamed_but_is_not_an_answer() {
+    for (answer, success) in [("", false), ("ok", true)] {
+        let (_, output) = exchange(
+            ciro().args(["plain", "question"]),
+            "",
+            &[
+                json!({"choices":[{"index":0,"delta":{"content":" "}}]}),
+                json!({"choices":[{"index":0,"delta":{"content":answer}}]}),
+                json!({"choices":[{"index":0,"delta":{"content":"\n"},"finish_reason":"stop"}]}),
+            ],
+        );
+        assert_eq!(output.status.success(), success, "{output:?}");
+        assert_eq!(output.stdout, format!(" {answer}\n").as_bytes());
+        if !success {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("provider returned no text"));
+        }
+    }
 }
 
 #[test]
@@ -349,15 +470,17 @@ fn terminal_skips_stdin_and_separates_stats_from_answer() {
 }
 
 #[test]
-fn zero_input_has_no_cache_percentage() {
-    let usage = json!({"prompt_tokens":0, "completion_tokens":1, "prompt_tokens_details":{"cached_tokens":0}});
-    let (body, stats) = request(&["--stats", "plain", "question"], "  ", usage);
-    assert_eq!(body["model"], "example");
-    assert_eq!(body["messages"][1]["content"], "question");
-    assert!(
-        stats.starts_with("Input: 0  Cached: 0  Output: 1"),
-        "{stats}"
-    );
+fn zero_or_inconsistent_input_has_no_cache_percentage() {
+    for (input, cached) in [(0, 0), (3, 5)] {
+        let usage = json!({"prompt_tokens":input, "completion_tokens":1, "prompt_tokens_details":{"cached_tokens":cached}});
+        let (body, stats) = request(&["--stats", "plain", "question"], "  ", usage);
+        assert_eq!(body["model"], "example");
+        assert_eq!(body["messages"][1]["content"], "question");
+        assert!(
+            stats.starts_with(&format!("Input: {input}  Cached: {cached}  Output: 1")),
+            "{stats}"
+        );
+    }
 }
 
 #[test]
@@ -384,6 +507,7 @@ fn stable_prefix_across_processes_and_usage_only_on_stderr() {
             .ends_with(include_str!("../src/main.rs").trim_end())
     );
     assert_eq!(a["custom_key"].as_str().unwrap().len(), 64);
+    assert_eq!(a["custom_key"], a["second_key"]);
     assert_eq!(a["custom_key"], b["custom_key"]);
     let (c, stats) = request(&["--stats", "review@p"], "    code", Value::Null);
     assert!(stats.contains("Cached: n/a"));

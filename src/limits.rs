@@ -21,45 +21,51 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub fn apply(&self, max_tokens: &mut Option<i32>) -> Result<()> {
+    pub fn max_tokens(&self, requested: Option<i32>) -> Result<Option<i32>> {
         ensure!(
-            self.input != Some(0) && self.context != Some(0),
+            self.input != Some(0) && self.context != Some(0) && self.output.is_none_or(|n| n > 0),
             "token limits must be positive"
         );
+        let Some(tokens) = requested.or(self.output) else {
+            return Ok(None);
+        };
+        ensure!(tokens > 0, "max_tokens must be positive");
         if let Some(output) = self.output {
-            let requested = *max_tokens.get_or_insert(output);
             ensure!(
-                output > 0 && requested > 0,
-                "output limit and max_tokens must be positive"
-            );
-            ensure!(
-                requested <= output,
-                "max_tokens {requested} exceeds output limit {output}"
+                tokens <= output,
+                "max_tokens {tokens} exceeds output limit {output}"
             );
         }
-        if let (Some(context), Some(requested)) = (self.context, *max_tokens) {
+        if let Some(context) = self.context {
             ensure!(
-                requested > 0 && (requested as usize) < context,
-                "max_tokens {requested} must be positive and leave input space in context window {context}"
+                (tokens as usize) < context,
+                "max_tokens {tokens} must leave input space in context window {context}"
             );
         }
-        Ok(())
+        Ok(Some(tokens))
     }
 
     pub fn requires_estimate(&self) -> bool {
         self.input.is_some() || self.context.is_some()
     }
 
-    pub fn estimate(&self, system: &str, user: &str, max_tokens: Option<i32>) -> Estimate<'_> {
+    pub fn estimate(
+        &self,
+        system: &str,
+        text: &str,
+        max_tokens: Option<i32>,
+    ) -> Result<Estimate<'_>> {
+        let output = self.max_tokens(max_tokens)?.map(|n| n as usize);
         let tokenizer = bpe_openai::o200k_base();
-        let tokens = tokenizer.count(system) + tokenizer.count(user);
-        let budgeted = tokens + (tokens * usize::from(self.margin_percent)).div_ceil(100);
-        Estimate {
+        let tokens = tokenizer.count(system) + tokenizer.count(text);
+        let percent = 100 + u128::from(self.margin_percent);
+        let budgeted = usize::try_from((tokens as u128 * percent).div_ceil(100))?;
+        Ok(Estimate {
             limits: self,
             tokens,
             budgeted,
-            output: max_tokens,
-        }
+            output,
+        })
     }
 }
 
@@ -67,12 +73,13 @@ pub struct Estimate<'a> {
     limits: &'a Limits,
     tokens: usize,
     budgeted: usize,
-    output: Option<i32>,
+    output: Option<usize>,
 }
 
 impl Estimate<'_> {
     fn total(&self) -> usize {
-        self.budgeted + self.output.unwrap_or_default() as usize
+        self.budgeted
+            .saturating_add(self.output.unwrap_or_default())
     }
 
     pub fn check(&self) -> Result<()> {
@@ -80,32 +87,40 @@ impl Estimate<'_> {
         if let Some(input) = self.limits.input {
             ensure!(
                 estimate <= input,
-                "estimated input {estimate} tokens exceeds input limit {input}"
+                "estimated input of {} exceeds input limit {input}",
+                tokens(estimate)
             );
         }
         if let Some(context) = self.limits.context {
             let output = self.output.unwrap_or_default();
             ensure!(
                 self.total() <= context,
-                "estimated input {estimate} plus {output} requested output tokens exceeds context window {context}"
+                "estimated input {estimate} plus requested output {output} exceeds context window {context}"
             );
         }
         Ok(())
     }
 }
 
+fn tokens(count: usize) -> String {
+    match count {
+        1 => "1 token".into(),
+        _ => format!("{count} tokens"),
+    }
+}
+
 impl std::fmt::Display for Estimate<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Estimated input: {} tokens", self.tokens)?;
+        write!(f, "Estimated input: {}", tokens(self.tokens))?;
         let margin = self.limits.margin_percent;
         if margin != 0 {
-            write!(f, "\nWith {margin}% margin: {} tokens", self.budgeted)?;
+            write!(f, "\nWith {margin}% margin: {}", tokens(self.budgeted))?;
         }
         if let Some(input) = self.limits.input {
-            write!(f, "\nInput limit: {input} tokens")?;
+            write!(f, "\nInput limit: {}", tokens(input))?;
         }
         match self.output {
-            Some(output) => write!(f, "\nOutput cap: {output} tokens")?,
+            Some(output) => write!(f, "\nOutput cap: {}", tokens(output))?,
             None => write!(f, "\nOutput cap: not set (no tokens reserved)")?,
         }
         if let Some(context) = self.limits.context {
@@ -113,9 +128,9 @@ impl std::fmt::Display for Estimate<'_> {
             let percent = 100.0 * total as f64 / context as f64;
             write!(f, "\nContext: {total} / {context} ({percent:.1}%)")?;
             if total <= context {
-                write!(f, ", {} tokens remaining", context - total)?;
+                write!(f, ", {} remaining", tokens(context - total))?;
             } else {
-                write!(f, ", {} tokens over", total - context)?;
+                write!(f, ", {} over", tokens(total - context))?;
             }
         }
         Ok(())
@@ -127,27 +142,70 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inclusive_budgets_include_system_text_and_round_margin_up() {
+    fn nonpositive_requests_are_invalid_even_without_an_output_limit() {
+        for input in [None, Some(10)] {
+            let limits = Limits {
+                input,
+                ..Default::default()
+            };
+            for n in [-1, 0] {
+                assert!(limits.max_tokens(Some(n)).is_err());
+                assert!(limits.estimate("", "hello", Some(n)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn limits_must_be_positive_and_leave_room_for_input() {
+        for (input, context, output) in [
+            (Some(0), None, None),
+            (None, Some(0), None),
+            (None, None, Some(0)),
+            (None, None, Some(-1)),
+            (None, Some(10), Some(10)),
+        ] {
+            let limits = Limits {
+                input,
+                context,
+                output,
+                ..Default::default()
+            };
+            assert!(limits.max_tokens(None).is_err());
+        }
+    }
+
+    #[test]
+    fn preview_shows_the_requested_cap_and_singular_counts() {
+        let limits = Limits {
+            input: Some(1),
+            context: Some(3),
+            output: Some(2),
+            ..Default::default()
+        };
+        let estimate = limits.estimate("", "hello", Some(1)).unwrap();
+        assert_eq!(
+            estimate.to_string(),
+            "Estimated input: 1 token\nInput limit: 1 token\nOutput cap: 1 token\nContext: 2 / 3 (66.7%), 1 token remaining"
+        );
+    }
+
+    #[test]
+    fn inclusive_budgets_include_system_text_and_round_margin_up() -> Result<()> {
         let limits = Limits {
             input: Some(3),
             context: Some(8),
             output: Some(5),
             margin_percent: 15,
         };
-        let mut output = None;
-        limits.apply(&mut output).unwrap();
-        assert_eq!(output, Some(5));
-        limits.estimate("hello", "world", output).check().unwrap();
-        assert!(
-            limits
-                .estimate("hello there", "world", output)
-                .check()
-                .is_err()
-        );
+        assert_eq!(limits.max_tokens(None)?, Some(5));
+        limits.estimate("hello", "world", None)?.check()?;
+        let over = limits.estimate("hello there", "world", None)?;
+        assert!(over.check().is_err());
+        Ok(())
     }
 
     #[test]
-    fn either_budget_alone_limits_input() {
+    fn either_budget_alone_limits_input() -> Result<()> {
         for (input, context) in [(Some(2), None), (None, Some(2))] {
             let limits = Limits {
                 input,
@@ -155,14 +213,11 @@ mod tests {
                 ..Default::default()
             };
             assert!(limits.requires_estimate());
-            limits.estimate("hello", "world", None).check().unwrap();
-            assert!(
-                limits
-                    .estimate("hello there", "world", None)
-                    .check()
-                    .is_err()
-            );
+            limits.estimate("hello", "world", None)?.check()?;
+            let over = limits.estimate("hello there", "world", None)?;
+            assert!(over.check().is_err());
         }
+        Ok(())
     }
 
     #[test]
@@ -171,9 +226,8 @@ mod tests {
             output: Some(10),
             ..Default::default()
         };
-        let mut output = Some(3);
-        limits.apply(&mut output).unwrap();
-        assert_eq!(output, Some(3));
+        assert_eq!(limits.max_tokens(Some(3)).unwrap(), Some(3));
+        assert!(limits.max_tokens(Some(11)).is_err());
         assert!(!limits.requires_estimate());
     }
 }
