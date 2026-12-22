@@ -18,9 +18,12 @@ And above [a macro that writes functions for you](https://github.com/torvalds/li
 ## Try it
 
 ```sh
-cargo install --locked ciro
+cargo install --locked --git https://github.com/mlavrinenko/ciro ciro
+# After the first crates.io release: cargo install --locked ciro
 # or: nix run github:mlavrinenko/ciro -- --help
 ```
+
+The `mlavrinenko` Cachix cache provides `x86_64-linux` builds from `main`. If Nix already trusts and uses this cache, no additional setup is needed.
 
 Export `SUBQ_API_KEY` and save [the example](examples/subq.yaml) at the path printed by `ciro --config-path`. Or supply a [YAML or JSON config](schemas/config.schema.json) via `--config PATH` or `CIRO_CONFIG` (contents).
 

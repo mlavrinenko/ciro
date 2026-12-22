@@ -26,12 +26,12 @@ rustfmt-check:
 
 [doc("Check Nix formatting")]
 nixfmt-check:
-    nixfmt --check flake.nix
+    nixfmt --check flake.nix nix/dev/shell.nix
 
 [doc("Format Rust and Nix sources")]
 fmt:
     cargo fmt --all
-    nixfmt flake.nix
+    nixfmt flake.nix nix/dev/shell.nix
 
 [doc("Lint all Rust targets")]
 lint:

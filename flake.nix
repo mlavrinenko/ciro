@@ -54,26 +54,9 @@
         inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) default;
       });
 
+      # Reuse the package pin so downstream flakes lock no dev-only inputs.
       devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          LLVM_COV = "${pkgs.rustc.llvmPackages.llvm}/bin/llvm-cov";
-          LLVM_PROFDATA = "${pkgs.rustc.llvmPackages.llvm}/bin/llvm-profdata";
-          nativeBuildInputs = with pkgs; [
-            actionlint
-            cargo
-            cargo-audit
-            cargo-llvm-cov
-            cargo-mutants
-            clippy
-            cmake
-            just
-            nixfmt
-            pkg-config
-            rust-analyzer
-            rustc
-            rustfmt
-          ];
-        };
+        default = import ./nix/dev/shell.nix pkgs;
       });
     };
 }
