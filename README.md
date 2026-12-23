@@ -1,4 +1,4 @@
-# ciro
+<h1 align="center"><img src="res/logo.svg" alt="ciro" width="40" height="40" />ciro</h1>
 
 Ask an LLM to report back on context from files and stdin. Context in, response out, [that's it](https://en.wikipedia.org/wiki/Unix_philosophy#Do_One_Thing_and_Do_It_Well). Thanks to [Goose's](https://goose-docs.ai) [oi-kit-providers](https://goose-docs.ai/docs/oi-kit/reference/#oi-kit-providers) for wide provider support.
 
