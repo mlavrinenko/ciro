@@ -68,6 +68,11 @@ nix-check:
     nix run --no-write-lock-file . -- --version
     nix run --no-write-lock-file . -- --config config.yaml --dry hello
 
+[doc("Run a local mock provider on a free port or PORT; prints a matching ciro command")]
+mock port="0":
+    #!/usr/bin/env bash
+    exec cargo run --quiet --locked --example mock -- {{quote(port)}}
+
 [doc("Send one short paid request to SubQ with SUBQ_API_KEY")]
 smoke:
     cargo run --locked --quiet -- --config config.yaml 'Reply with just the word OK.' --stats

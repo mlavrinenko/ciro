@@ -28,6 +28,7 @@
               ./schemas
               ./config.yaml
               ./tests
+              ./tools/openai-compatible-server-mock.rs
             ];
           };
           cargoLock.lockFile = ./Cargo.lock;
