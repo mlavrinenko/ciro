@@ -5,11 +5,11 @@ use clap_complete::CompleteEnv;
 
 const EXAMPLES: &str = "Examples:
   ciro -- why is the sky blue?
-  git diff | ciro -m deepseek/deepseek-flash 'Review this patch'
-  cat b.txt | ciro a.txt - c.txt -- Proofread it
+  git show HEAD | ciro -m deepseek/deepseek-flash 'Review the last commit for performance regressions'
+  cat Cargo.toml | ciro README.md - LICENSE -- Proofread it
   ciro --dry README.md 'Summarize this'
   ciro --install
-  ciro --install config.yaml
+  ciro --install /tmp/ciro.yaml
 
 With no arguments, print this help.";
 

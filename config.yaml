@@ -21,6 +21,7 @@ providers:
           margin_percent: 15
         request_params:
           prompt_cache_key: "{cache_key}"
+          reasoning_effort: low
   deepseek:
     engine: openai
     base_url: https://api.deepseek.com

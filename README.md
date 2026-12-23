@@ -1,53 +1,62 @@
 # ciro
 
-Ask an LLM to report back on context from files and stdin. Context in, response out, [that's it](https://en.wikipedia.org/wiki/Unix_philosophy#Do_One_Thing_and_Do_It_Well). Thanks [Goose's](https://goose-docs.ai) [oi-kit-providers](https://goose-docs.ai/docs/oi-kit/reference/#oi-kit-providers) for a wide providers support.
+Ask an LLM to report back on context from files and stdin. Context in, response out, [that's it](https://en.wikipedia.org/wiki/Unix_philosophy#Do_One_Thing_and_Do_It_Well). Thanks to [Goose's](https://goose-docs.ai) [oi-kit-providers](https://goose-docs.ai/docs/oi-kit/reference/#oi-kit-providers) for wide provider support.
 
 ```bash
-cargo install --locked ciro # or: nix shell github:mlavrinenko/ciro
+cargo install --locked --path . # or: nix shell github:mlavrinenko/ciro
 
-# SubQ configuration is bundled, but you still must provide an API key.
-source .env && export SUBQ_API_KEY
+# SubQ is the bundled default. Export a key, so ciro can use it.
+read -rs SUBQ_API_KEY && export SUBQ_API_KEY
 
-# Ask something finally. No context attached yet, though.
-ciro -- why is the sky blue?
+# Ask a question with no context attached.
+ciro -- 9 hours of vibe coding down. Should I touch some grass?
 
-# See an offline estimation.
+# See an offline token estimation.
 ciro --dry README.md -- summarize this
 
 # Give it some context via stdin. --stats show token usage and cache.
-git diff | ciro --stats 'suggest a commit message'
+git show HEAD --format= | ciro --stats 'suggest a conventional commit message'
 
-# --json for scripting, its JSON schema is here: schemas/output.schema.json.
-ciro --json docs.md src.rs -- find stale docs | jq
+# --json for scripting, see schemas/output.schema.json.
+ciro --json README.md src/lib.rs -- find stale docs | jq
 
-# Request JSON and validate it locally against review.json before writing to stdout.
-git diff | ciro --schema review.json -- review this patch | jq -e '.approved'
+# Review the last commit with the whole repository as context.
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+curl -fsSL https://www.schemastore.org/sarif-2.1.0.json | \
+    jq 'del(.. | .uniqueItems?)' > "$tmp/sarif.json"
+{
+  printf "<sources>\n%s\n</sources>" "$(git ls-files -z | xargs -0 head -n -0)"
+  printf "<commit-changes>\n%s\n</commit-changes>" "$(git show HEAD)"
+} |
+  ciro --schema "$tmp/sarif.json" \
+  -- they were laughing at me when I commited this. Why? |
+  jq '.runs[0].results // []'
 
-# Call a specific model. This time you'll need DEEPSEEK_API_KEY exported.
+# Call a specific model.
+read -rs DEEPSEEK_API_KEY && export DEEPSEEK_API_KEY
 ciro -m deepseek/deepseek-flash -- why is the whale blue?
 
 # Position stdin as you wish.
-cat b.txt | ciro a.txt - c.txt -- which files do you see?
+cat Cargo.toml | ciro README.md - LICENSE -- which files do you see?
 
-# Start using your own config, based on bundled one.
-ciro --install ciro.yaml
+# Create a config based on the bundled one.
+ciro --install "$tmp/ciro.yaml"
 
 # Invent some model aliases.
-cat << 'YAML' >> ciro.yaml
+cat << 'YAML' >> "$tmp/ciro.yaml"
 aliases:
-  sqs: subq/subq-savant-1.5?reasoning_effort=low
+  sqs: subq/subq-savant-1.5
   dsf: deepseek/deepseek-flash?reasoning_effort=low
-YAML # Want more than aliases? Look at the schema: schemas/config.schema.json
+YAML
+# For more than aliases, see schemas/config.schema.json.
 
-# Call something with an alias.
-ciro -c ciro.yaml dsf -- invent a whale joke
+# Call something by an alias.
+ciro -c "$tmp/ciro.yaml" -m dsf -- invent a whale joke
 ```
 
 ## Not convinced?
 
-Yes, almost every agentic harness can do this job too, but you'll waste an hour setting up an isolated environment. It may still fail due to some weird limitations or add extra bloat to the context.
-
-It still makes sense to use the tools you already have, so, here's how you can do it with some popular harnesses, without `ciro`.
+It still makes a perfect sense to utilize the tools you already have, so, here's how you can get alike results without installing `ciro`.
 
 ### OpenCode
 

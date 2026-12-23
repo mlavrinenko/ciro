@@ -8,7 +8,7 @@ license = "MIT"
 repository = "https://github.com/mlavrinenko/ciro"
 keywords = ["llm", "cli", "completion", "stdin", "ai"]
 categories = ["command-line-utilities"]
-include = ["/src/", "/tests/", "/schemas/", "/README.md", "/LICENSE*", "/config.yaml"]
+include = ["/src/", "/tests/", "/tools/", "/schemas/", "/README.md", "/LICENSE*", "/config.yaml"]
 
 [[example]]
 name = "mock"
@@ -28,7 +28,7 @@ clap_complete = { version = "4.6.11", features = ["unstable-dynamic"] }
 
 dirs = "7.0.0"
 futures = "0.3.34"
-jsonschema = { version = "0.58.6", default-features = false }
+jsonschema = { version = "0.67.0", default-features = false }
 num-format = "0.4.4"
 oi-kit-providers = { version = "0.1.0-alpha.16", features = ["rustls-tls"] }
 serde = { version = "1.0.230", features = ["derive"] }
