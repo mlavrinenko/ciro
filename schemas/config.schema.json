@@ -10,23 +10,20 @@
         "null"
       ]
     },
-    "profiles": {
-      "description": "Profiles available to `ciro ask` and `ciro dry`.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/Profile"
-      }
-    },
-    "prompts": {
-      "description": "Named system prompts selected with `--prompt`.",
+    "aliases": {
+      "description": "Short names for provider/model targets with optional query parameters.",
       "type": "object",
       "additionalProperties": {
         "type": "string"
       },
       "default": {}
     },
+    "default": {
+      "description": "Provider/model or alias to use unless overridden with --model.",
+      "type": "string"
+    },
     "providers": {
-      "description": "Named connections. Models and model-specific parameters belong to profiles.",
+      "description": "Named connections and their models.",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/Provider"
@@ -35,8 +32,8 @@
   },
   "additionalProperties": false,
   "required": [
-    "providers",
-    "profiles"
+    "default",
+    "providers"
   ],
   "$defs": {
     "Limits": {
@@ -53,7 +50,7 @@
           "minimum": 1
         },
         "input": {
-          "description": "Maximum estimated input, including system prompt, wrapped context and question.",
+          "description": "Maximum estimated input, including wrapped context and question.",
           "type": [
             "integer",
             "null"
@@ -70,7 +67,7 @@
           "minimum": 0
         },
         "output": {
-          "description": "Maximum model.max_tokens; also its default when omitted.",
+          "description": "Maximum max_tokens; also its default when omitted.",
           "type": [
             "integer",
             "null"
@@ -82,116 +79,92 @@
       "additionalProperties": false
     },
     "Model": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "object",
-          "properties": {
-            "max_tokens": {
-              "description": "Requested output cap in tokens. Defaults to limits.output when set.",
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "int32",
-              "minimum": 1
-            },
-            "model_name": {
-              "description": "Model identifier to send with the request.",
-              "type": "string"
-            },
-            "request_params": {
-              "description": "Provider-specific parameters. Use \"{cache_key}\" for the stable prefix digest and model.max_tokens for output caps.",
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": true,
-              "not": {
-                "type": "object",
-                "anyOf": [
-                  {
-                    "required": [
-                      "max_tokens"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "max_completion_tokens"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "max_output_tokens"
-                    ]
-                  },
-                  {
-                    "properties": {
-                      "options": {
-                        "type": "object",
-                        "required": [
-                          "num_predict"
-                        ]
-                      }
-                    },
-                    "required": [
-                      "options"
-                    ]
-                  }
-                ]
-              }
-            },
-            "temperature": {
-              "description": "Sampling temperature, if supported by the model.",
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "float"
-            },
-            "toolshim": {
-              "type": "boolean",
-              "default": false
-            }
-          },
-          "required": [
-            "model_name"
-          ]
-        }
-      ]
-    },
-    "Profile": {
       "type": "object",
       "properties": {
         "limits": {
-          "$ref": "#/$defs/Limits",
-          "default": {
-            "context": null,
-            "input": null,
-            "margin_percent": 0,
-            "output": null
-          }
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Limits"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
-        "model": {
-          "description": "Model name or upstream ModelConfig. A request_params value of \"{cache_key}\" uses the stable prefix digest.",
-          "$ref": "#/$defs/Model"
+        "max_tokens": {
+          "description": "Requested output cap in tokens. Defaults to limits.output when set.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "minimum": 1
         },
-        "provider": {
-          "description": "A key in providers.",
+        "model_name": {
+          "description": "Model identifier sent to the provider.",
           "type": "string"
         },
-        "system": {
-          "description": "Default system prompt, replaced by a named prompt when supplied.",
-          "type": "string",
-          "default": ""
+        "request_params": {
+          "description": "Provider-specific parameters. Use \"{cache_key}\" for the stable prefix digest and max_tokens for output caps.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "not": {
+            "type": "object",
+            "anyOf": [
+              {
+                "required": [
+                  "max_tokens"
+                ]
+              },
+              {
+                "required": [
+                  "max_completion_tokens"
+                ]
+              },
+              {
+                "required": [
+                  "max_output_tokens"
+                ]
+              },
+              {
+                "properties": {
+                  "options": {
+                    "type": "object",
+                    "required": [
+                      "num_predict"
+                    ]
+                  }
+                },
+                "required": [
+                  "options"
+                ]
+              }
+            ]
+          }
+        },
+        "temperature": {
+          "description": "Sampling temperature, if supported by the model.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "toolshim": {
+          "type": "boolean",
+          "default": false
         }
       },
-      "additionalProperties": false,
+      "not": {
+        "required": [
+          "system"
+        ]
+      },
       "required": [
-        "provider",
-        "model"
+        "model_name"
       ]
     },
     "Provider": {
@@ -207,16 +180,23 @@
           "type": "string"
         },
         "display_name": {
-          "description": "Human-readable provider name.",
-          "type": "string"
+          "description": "Human-readable provider name. Defaults to the provider key.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "engine": {
           "description": "openai, anthropic or ollama. Each also accepts the _compatible suffix.",
           "type": "string"
         },
-        "name": {
-          "description": "Provider identifier used by the upstream client.",
-          "type": "string"
+        "models": {
+          "description": "Models available on this provider.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Model"
+          },
+          "minItems": 1
         },
         "requires_auth": {
           "description": "Fail if the configured credential environment variable is missing.",
@@ -228,7 +208,7 @@
         "anyOf": [
           {
             "required": [
-              "models"
+              "name"
             ]
           },
           {
@@ -239,9 +219,8 @@
         ]
       },
       "required": [
-        "name",
+        "models",
         "engine",
-        "display_name",
         "base_url"
       ]
     }

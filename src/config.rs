@@ -4,15 +4,18 @@ use anyhow::{Context, Result, ensure};
 use oi_kit_providers::base::Provider;
 use oi_kit_providers::declarative::{EnvKeyResolver, deserialize_provider_config, from_json};
 use oi_kit_providers::model::ModelConfig;
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{Deserialize, de};
 use serde_json::{Map, Value};
 
 use crate::limits::Limits;
-use crate::report::{ProfileInfo, PromptInfo, ProviderInfo};
 use crate::{Error, Request, Selection, Target};
 
 /// Validated configuration. Parsing does not resolve credentials or contact providers.
-pub struct Config(Definitions);
+pub struct Config {
+    default: String,
+    providers: BTreeMap<String, Connection>,
+    models: BTreeMap<String, Model>,
+}
 
 /// One self-contained ciro configuration, in YAML or JSON.
 #[derive(Deserialize)]
@@ -21,37 +24,50 @@ pub struct Config(Definitions);
 pub(crate) struct Definitions {
     #[serde(rename = "$schema")]
     _schema: Option<String>,
-    /// Named connections. Models and model-specific parameters belong to profiles.
-    #[cfg_attr(test, schemars(with = "BTreeMap<String, crate::schema::Provider>"))]
-    providers: BTreeMap<String, Connection>,
-    /// Profiles available to `ciro ask` and `ciro dry`.
-    profiles: BTreeMap<String, Profile>,
-    /// Named system prompts selected with `--prompt`.
+    /// Provider/model or alias to use unless overridden with --model.
+    default: String,
+    /// Short names for provider/model targets with optional query parameters.
     #[serde(default)]
-    prompts: BTreeMap<String, String>,
+    aliases: BTreeMap<String, String>,
+    /// Named connections and their models.
+    #[cfg_attr(test, schemars(with = "BTreeMap<String, crate::schema::Provider>"))]
+    providers: BTreeMap<String, ProviderDefinition>,
 }
 
-// Keep upstream fields intact: its defaults depend on which keys were explicitly set.
-#[derive(Deserialize, Serialize)]
-pub(crate) struct Connection {
-    engine: String,
-    display_name: String,
+#[derive(Deserialize)]
+struct ProviderDefinition {
+    models: Vec<ModelDefinition>,
     #[serde(flatten)]
     settings: Map<String, Value>,
 }
 
+#[derive(Deserialize)]
+struct ModelDefinition {
+    #[serde(default)]
+    limits: Limits,
+    #[serde(flatten)]
+    settings: Map<String, Value>,
+}
+
+// Keep upstream fields intact: its defaults depend on which keys were explicitly set.
+pub(crate) struct Connection(String);
+
 impl Connection {
-    fn initialize(&mut self) -> Result<()> {
-        for field in ["models", "dynamic_models"] {
-            ensure!(
-                !self.settings.contains_key(field),
-                "remove '{field}' from the provider; configure models and request_params in profiles instead"
-            );
-        }
-        // The upstream adapter requires a catalog even for clients that never list models.
-        self.settings
-            .insert("models".into(), Value::Array(Vec::new()));
-        let provider = deserialize_provider_config(&serde_json::to_string(self)?)?;
+    fn new(name: &str, mut settings: Map<String, Value>) -> Result<Self> {
+        ensure!(
+            !settings.contains_key("name"),
+            "remove 'name'; the provider key is its name"
+        );
+        ensure!(
+            !settings.contains_key("dynamic_models"),
+            "remove 'dynamic_models'; ciro uses configured models only"
+        );
+        settings.insert("name".into(), name.into());
+        settings.entry("display_name").or_insert(name.into());
+        // Goose's discovery catalog is required but separate from request ModelConfig values.
+        settings.insert("models".into(), Value::Array(Vec::new()));
+        let json = serde_json::to_string(&settings)?;
+        let provider = deserialize_provider_config(&json)?;
         provider.validate_auth()?;
         // The adapter expands configured environment placeholders only on live requests.
         if provider.env_vars.is_none() || !provider.base_url.contains("${") {
@@ -61,43 +77,83 @@ impl Connection {
                 "base_url must be an HTTP or HTTPS URL"
             );
         }
-        Ok(())
+        Ok(Self(json))
     }
 
     pub fn connect(&self) -> Result<Box<dyn Provider>> {
-        from_json(&serde_json::to_string(self)?, None, EnvKeyResolver)
+        from_json(&self.0, None, EnvKeyResolver)
     }
 }
 
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Profile {
-    /// A key in providers.
+#[derive(Clone)]
+pub(crate) struct Model {
     provider: String,
-    /// Model name or upstream ModelConfig. A request_params value of "{cache_key}" uses the stable prefix digest.
-    #[serde(deserialize_with = "deserialize_model")]
-    #[cfg_attr(test, schemars(with = "crate::schema::Model"))]
-    pub model: ModelConfig,
-    #[serde(default)]
+    pub config: ModelConfig,
     pub limits: Limits,
-    /// Default system prompt, replaced by a named prompt when supplied.
-    #[serde(default)]
-    system: String,
 }
 
-impl Profile {
-    fn validate(&mut self, name: &str) -> Result<()> {
+impl ModelDefinition {
+    fn build(mut self, provider: &str) -> Result<Model> {
         ensure!(
-            !self.model.model_name.trim().is_empty(),
-            "empty model in profile '{name}'"
+            !self.settings.contains_key("system"),
+            "provide the question on the command line, not in 'system'"
         );
-        // The upstream adapter merges request_params after applying model.max_tokens.
-        if let Some(params) = &self.model.request_params {
+
+        // Upstream requires this field on deserialization, but defaults it to false in new().
+        self.settings.entry("toolshim").or_insert(false.into());
+        let config: ModelConfig = serde_path_to_error::deserialize(Value::Object(self.settings))?;
+        ensure!(
+            valid_name(&config.model_name),
+            "invalid model name '{}'",
+            config.model_name
+        );
+        Ok(Model {
+            provider: provider.into(),
+            config,
+            limits: self.limits,
+        })
+    }
+}
+
+impl Model {
+    fn apply_query(&mut self, query: &str) -> Result<()> {
+        ensure!(!query.is_empty(), "empty alias query");
+        let mut seen = std::collections::BTreeSet::new();
+        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+            ensure!(
+                !key.is_empty() && !value.is_empty(),
+                "expected key=value in alias query"
+            );
+            ensure!(seen.insert(key.clone()), "duplicate parameter '{key}'");
+            match key.as_ref() {
+                "max_tokens" => {
+                    self.config.max_tokens = Some(value.parse().context("invalid max_tokens")?)
+                }
+                "temperature" => {
+                    self.config.temperature =
+                        Some(serde_json::from_str(&value).context("invalid temperature")?)
+                }
+                "model" | "messages" | "stream" => anyhow::bail!("cannot override '{key}'"),
+                _ => {
+                    let value = serde_json::from_str(&value)
+                        .unwrap_or_else(|_| Value::String(value.into_owned()));
+                    self.config
+                        .request_params
+                        .get_or_insert_default()
+                        .insert(key.into_owned(), value);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate(&mut self) -> Result<()> {
+        // The upstream adapter merges request_params after applying max_tokens.
+        if let Some(params) = &self.config.request_params {
             for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
                 ensure!(
                     !params.contains_key(key),
-                    "profile '{name}': use model.max_tokens instead of request_params.{key}"
+                    "use max_tokens instead of request_params.{key}"
                 );
             }
             ensure!(
@@ -105,27 +161,12 @@ impl Profile {
                     .get("options")
                     .and_then(|v| v.get("num_predict"))
                     .is_none(),
-                "profile '{name}': use model.max_tokens instead of request_params.options.num_predict"
+                "use max_tokens instead of request_params.options.num_predict"
             );
         }
-        self.model.max_tokens = self
-            .limits
-            .max_tokens(self.model.max_tokens)
-            .with_context(|| format!("invalid limits in profile '{name}'"))?;
+        self.config.max_tokens = self.limits.max_tokens(self.config.max_tokens)?;
         Ok(())
     }
-}
-
-fn deserialize_model<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ModelConfig, D::Error> {
-    let mut value = Value::deserialize(deserializer)?;
-    if let Value::String(name) = value {
-        return Ok(ModelConfig::new(name));
-    }
-    if let Some(fields) = value.as_object_mut() {
-        // Upstream requires this field on deserialization, but defaults it to false in new().
-        fields.entry("toolshim").or_insert(Value::Bool(false));
-    }
-    serde_path_to_error::deserialize(value).map_err(de::Error::custom)
 }
 
 impl Config {
@@ -133,112 +174,99 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         // Source excerpts can expose credentials in nearby headers, especially in inline JSON.
         let options = serde_saphyr::options! { with_snippet: false };
-        let mut config: Definitions =
+        let definitions: Definitions =
             serde_saphyr::with_deserializer_from_str_with_options(text, options, |de| {
                 serde_path_to_error::deserialize(de).map_err(de::Error::custom)
             })?;
-        for (name, provider) in &mut config.providers {
-            ensure!(valid_name(name), "invalid provider name '{name}'");
-            provider
-                .initialize()
-                .with_context(|| format!("invalid provider '{name}'"))?;
-        }
-        ensure!(!config.profiles.is_empty(), "no profiles configured");
-        for (name, profile) in &mut config.profiles {
-            ensure!(valid_name(name), "invalid profile name '{name}'");
-            profile.validate(name)?;
+        let mut models = BTreeMap::new();
+        let mut providers = BTreeMap::new();
+        for (name, provider) in definitions.providers {
             ensure!(
-                config.providers.contains_key(&profile.provider),
-                "profile '{name}' references unknown provider '{}'",
-                profile.provider
+                valid_name(&name) && !name.contains('/'),
+                "invalid provider name '{name}'"
             );
-        }
-        for name in config.prompts.keys() {
-            ensure!(valid_name(name), "invalid prompt name '{name}'");
-        }
-        Ok(Self(config))
-    }
-
-    /// Select a profile and optional system prompt. Context precedes the question in the message.
-    pub fn prepare(
-        &self,
-        profile: &str,
-        prompt: Option<&str>,
-        context: String,
-        question: &str,
-    ) -> Result<Request<'_>, Error> {
-        self.select(profile, prompt)?.prepare(context, question)
-    }
-
-    /// Resolve names before reading potentially large or blocking input.
-    pub fn select(&self, profile: &str, prompt: Option<&str>) -> Result<Target<'_>, Error> {
-        let (name, profile) = self
-            .0
-            .profiles
-            .get_key_value(profile)
-            .ok_or_else(|| Error::UnknownProfile(profile.into()))?;
-        let (prompt, system) = match prompt {
-            Some(key) => {
-                let (name, text) = self
-                    .0
-                    .prompts
-                    .get_key_value(key)
-                    .ok_or_else(|| Error::UnknownPrompt(key.into()))?;
-                (Some(name.as_str()), text)
+            let connection = Connection::new(&name, provider.settings)
+                .with_context(|| format!("invalid provider '{name}'"))?;
+            ensure!(
+                !provider.models.is_empty(),
+                "no models configured for provider '{name}'"
+            );
+            for definition in provider.models {
+                let mut model = definition
+                    .build(&name)
+                    .with_context(|| format!("invalid model for '{name}'"))?;
+                let id = format!("{name}/{}", model.config.model_name);
+                ensure!(!models.contains_key(&id), "duplicate model '{id}'");
+                model
+                    .validate()
+                    .with_context(|| format!("invalid model '{id}'"))?;
+                models.insert(id, model);
             }
-            None => (None, &profile.system),
-        };
-        let selection = Selection {
-            profile: name,
-            prompt,
-            provider: &profile.provider,
-            model: &profile.model.model_name,
-        };
-        Ok(Target {
-            selection,
-            profile,
-            connection: &self.0.providers[&profile.provider],
-            system,
+            providers.insert(name, connection);
+        }
+        for (alias, target) in definitions.aliases {
+            ensure!(
+                valid_name(&alias) && !alias.contains('/'),
+                "invalid alias '{alias}'"
+            );
+            let (id, query) = target
+                .split_once('?')
+                .map_or((target.as_str(), None), |(id, q)| (id, Some(q)));
+            ensure!(id.contains('/'), "alias '{alias}' requires provider/model");
+            let mut model = models
+                .get(id)
+                .with_context(|| format!("alias '{alias}' references unknown model '{id}'"))?
+                .clone();
+            if let Some(query) = query {
+                model
+                    .apply_query(query)
+                    .and_then(|_| model.validate())
+                    .with_context(|| format!("invalid alias '{alias}'"))?;
+            }
+            models.insert(alias, model);
+        }
+        let default = definitions.default;
+        ensure!(!models.is_empty(), "no models configured");
+        ensure!(
+            models.contains_key(&default),
+            "unknown default model '{default}'"
+        );
+        Ok(Self {
+            default,
+            providers,
+            models,
         })
     }
 
-    pub fn profiles(&self) -> Vec<ProfileInfo<'_>> {
-        self.0
-            .profiles
-            .iter()
-            .map(|(name, profile)| ProfileInfo {
-                name,
-                provider: &profile.provider,
-                model: &profile.model.model_name,
-                max_tokens: profile.model.max_tokens,
-            })
-            .collect()
+    /// Use the default model when no selector is supplied. Context precedes the question.
+    pub fn prepare(
+        &self,
+        selector: Option<&str>,
+        context: String,
+        question: &str,
+    ) -> Result<Request<'_>, Error> {
+        self.select(selector)?.prepare(context, question)
     }
 
-    pub fn providers(&self) -> Vec<ProviderInfo<'_>> {
-        self.0
-            .providers
-            .iter()
-            .map(|(name, connection)| ProviderInfo {
-                name,
-                engine: &connection.engine,
-                display_name: &connection.display_name,
-            })
-            .collect()
-    }
-
-    pub fn prompts(&self) -> Vec<PromptInfo<'_>> {
-        self.0
-            .prompts
-            .iter()
-            .map(|(name, text)| PromptInfo {
-                name,
-                description: text.trim().lines().next().unwrap_or_default().trim_end(),
-            })
-            .collect()
+    /// Resolve the model before reading potentially large or blocking input.
+    pub fn select(&self, selector: Option<&str>) -> Result<Target<'_>, Error> {
+        let selector = selector.unwrap_or(&self.default);
+        let (key, model) = self
+            .models
+            .get_key_value(selector)
+            .ok_or_else(|| Error::UnknownModel(selector.into()))?;
+        Ok(Target {
+            selection: Selection {
+                alias: (!key.contains('/')).then_some(key),
+                provider: &model.provider,
+                model: &model.config.model_name,
+            },
+            model,
+            connection: &self.providers[&model.provider],
+        })
     }
 }
 
 fn valid_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains(char::is_whitespace)
+    !name.is_empty() && !name.contains(char::is_whitespace) && !name.contains('?')
 }

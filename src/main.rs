@@ -3,15 +3,17 @@ mod output;
 
 use std::env;
 use std::fs;
-use std::io::{self, IsTerminal, Read};
-use std::path::PathBuf;
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use ciro::{Config, Request};
+use ciro::{Config, Error};
 
-use cli::{Cli, Command, ConfigCommand, RequestArgs};
+use cli::Cli;
 use output::Output;
+
+const BUNDLED_CONFIG: &str = include_str!("../config.yaml");
 
 fn main() -> ExitCode {
     let cli = Cli::read();
@@ -26,28 +28,61 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli, output: &Output) -> Result<()> {
-    if matches!(cli.command, Command::Config(ConfigCommand::Path)) {
-        return output.config_path(&default_path()?);
+    if let Some(path) = cli.install.as_ref() {
+        return install(path.as_deref(), cli.dry, output);
+    }
+    let question = cli.question();
+    if question.trim().is_empty() {
+        return Err(Error::MissingQuestion.into());
     }
     let config = load_config(cli.config)?;
-    match cli.command {
-        Command::Config(_) => output.config_check(),
-        Command::List(resource) => output.list(resource, &config),
-        Command::Dry(args) => output.dry(prepare(&config, args)?),
-        Command::Ask { request, stats } => {
-            let request = prepare(&config, request)?;
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?
-                .block_on(output.ask(request, stats))
-        }
+    let target = config.select(cli.model.as_deref())?;
+    let request = target.prepare(read_context(cli.files)?, &question)?;
+    if cli.dry {
+        return output.dry(request);
     }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(output.ask(request, cli.stats))
 }
 
 fn default_path() -> Result<PathBuf> {
     Ok(dirs::config_dir()
         .context("could not resolve user config directory")?
         .join("ciro/config.yaml"))
+}
+
+fn install(path: Option<&Path>, dry: bool, output: &Output) -> Result<()> {
+    let path = match path {
+        Some(path) => path.to_owned(),
+        None => default_path()?,
+    };
+    if path.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("config already exists at {}", path.display()),
+        )
+        .into());
+    }
+    if dry {
+        return output.install(&path, true);
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    file.write_all(BUNDLED_CONFIG.as_bytes())
+        .context("failed to write config")?;
+    output.install(&path, false)
 }
 
 fn load_config(path: Option<PathBuf>) -> Result<Config> {
@@ -63,35 +98,46 @@ fn load_config(path: Option<PathBuf>) -> Result<Config> {
             Err(env::VarError::NotUnicode(_)) => bail!("CIRO_CONFIG is not valid UTF-8"),
         },
     };
-    let text = fs::read_to_string(&path).with_context(|| {
-        if use_default {
-            format!(
-                "could not read the default config at {}; create it or pass --config PATH",
-                path.display()
-            )
-        } else {
-            format!("failed to read {}", path.display())
+    let text = match fs::read_to_string(&path) {
+        Err(e) if use_default && e.kind() == io::ErrorKind::NotFound => {
+            return Config::parse(BUNDLED_CONFIG).context("invalid bundled config");
         }
-    })?;
+        result => result.with_context(|| format!("failed to read {}", path.display()))?,
+    };
     Config::parse(&text).with_context(|| format!("invalid configuration in {}", path.display()))
 }
 
-fn prepare(config: &Config, args: RequestArgs) -> Result<Request<'_>> {
-    let target = config.select(&args.profile, args.prompt.as_deref())?;
-    let question = match args.question_file {
-        Some(path) => fs::read_to_string(&path)
-            .with_context(|| format!("failed to read question file {}", path.display()))?
-            .trim_end()
-            .to_owned(),
-        None => args.question.unwrap_or_default(),
-    };
+fn read_context(mut files: Vec<String>) -> Result<String> {
     let mut context = String::new();
     let stdin = io::stdin();
-    if !stdin.is_terminal() {
-        stdin
-            .lock()
-            .read_to_string(&mut context)
-            .context("failed to read stdin")?;
+    let implicit = files.is_empty();
+    if implicit && !stdin.is_terminal() {
+        files.push("-".into());
     }
-    Ok(target.prepare(context, &question)?)
+    for path in files {
+        let label = if path == "-" { "/dev/stdin" } else { &path };
+        let escaped = label
+            .replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        context.push_str(&format!("<file path=\"{escaped}\">\n"));
+        let start = context.len();
+        if path == "-" {
+            stdin
+                .lock()
+                .read_to_string(&mut context)
+                .context("failed to read stdin")?;
+        } else {
+            fs::File::open(&path)
+                .and_then(|mut file| file.read_to_string(&mut context))
+                .with_context(|| format!("failed to read {path}"))?;
+        }
+        if implicit && context[start..].trim().is_empty() {
+            context.clear();
+            break;
+        }
+        context.push_str("\n</file>\n");
+    }
+    Ok(context)
 }

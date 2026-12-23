@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=schemas/config.schema.json
+default: subq/subq-savant-1.5
+providers:
+  subq:
+    engine: openai
+    base_url: https://api.subq.ai/v1
+    api_key_env: SUBQ_API_KEY
+    models:
+      - model_name: subq-savant-1.5
+        limits:
+          context: 4194304
+          input: 3872000
+          output: 128000
+          margin_percent: 15
+        request_params:
+          prompt_cache_key: "{cache_key}"
+  deepseek:
+    engine: openai
+    base_url: https://api.deepseek.com
+    api_key_env: DEEPSEEK_API_KEY
+    models:
+      - model_name: deepseek-flash
+        limits:
+          context: 1048576
+          output: 393216

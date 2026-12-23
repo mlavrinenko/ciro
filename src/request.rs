@@ -7,16 +7,14 @@ use oi_kit_providers::model::ModelConfig;
 use serde::Serialize;
 
 use crate::Estimate;
-use crate::config::{Connection, Profile};
+use crate::config::{Connection, Model};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    #[error("unknown profile '{0}'")]
-    UnknownProfile(String),
-    #[error("unknown prompt '{0}'")]
-    UnknownPrompt(String),
-    #[error("a question or both context and a system prompt are required")]
+    #[error("unknown model '{0}'")]
+    UnknownModel(String),
+    #[error("provide a non-empty question as one argument or after --")]
     MissingQuestion,
     #[error("failed to estimate token usage: {0}")]
     Estimate(#[source] anyhow::Error),
@@ -56,8 +54,7 @@ pub enum Error {
 #[derive(Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Selection<'a> {
-    pub profile: &'a str,
-    pub prompt: Option<&'a str>,
+    pub alias: Option<&'a str>,
     pub provider: &'a str,
     pub model: &'a str,
 }
@@ -86,25 +83,27 @@ pub struct Request<'a> {
     prefix_len: usize,
 }
 
-/// A validated profile and prompt, ready to receive input.
+/// A selected model and connection, ready to receive input.
 #[derive(Clone, Copy)]
 pub struct Target<'a> {
     pub(crate) selection: Selection<'a>,
-    pub(crate) profile: &'a Profile,
+    pub(crate) model: &'a Model,
     pub(crate) connection: &'a Connection,
-    pub(crate) system: &'a str,
 }
 
 impl<'a> Target<'a> {
     pub fn prepare(self, mut context: String, question: &str) -> Result<Request<'a>, Error> {
+        if question.trim().is_empty() {
+            return Err(Error::MissingQuestion);
+        }
         if context.trim().is_empty() {
             context.clear();
         } else {
             context.insert_str(0, "<context>\n");
-            context.push_str("\n</context>\n\n");
-        }
-        if question.trim().is_empty() && (self.system.trim().is_empty() || context.is_empty()) {
-            return Err(Error::MissingQuestion);
+            if !context.ends_with('\n') {
+                context.push('\n');
+            }
+            context.push_str("</context>\n\n");
         }
         let prefix_len = context.len();
         context.push_str(question);
@@ -123,10 +122,10 @@ impl<'a> Request<'a> {
 
     /// Estimate locally, including for over-budget requests. Call [`Estimate::check`] to validate.
     pub fn estimate(&self) -> Result<Estimate<'a>, Error> {
-        let profile = self.target.profile;
-        profile
+        let model = self.target.model;
+        model
             .limits
-            .estimate(self.target.system, &self.text, profile.model.max_tokens)
+            .estimate(&self.text, model.config.max_tokens)
             .map_err(Error::Estimate)
     }
 
@@ -136,7 +135,7 @@ impl<'a> Request<'a> {
         mut on_text: impl FnMut(&str) -> anyhow::Result<()>,
     ) -> Result<Stats, Error> {
         let target = self.target;
-        if target.profile.limits.requires_estimate() {
+        if target.model.limits.requires_estimate() {
             self.estimate()?.check()?;
         }
         let name = target.selection.provider;
@@ -147,12 +146,12 @@ impl<'a> Request<'a> {
                 name: name.into(),
                 source,
             })?;
-        let mut model = target.profile.model.clone();
-        set_cache_key(&mut model, target.system, &self.text[..self.prefix_len]);
+        let mut model = target.model.config.clone();
+        set_cache_key(&mut model, &self.text[..self.prefix_len]);
         let messages = [Message::user().with_text(self.text)];
         let start = Instant::now();
         let mut stream = provider
-            .stream(&model, target.system, &messages, &[])
+            .stream(&model, "", &messages, &[])
             .await
             .map_err(|source| Error::Start {
                 name: name.into(),
@@ -198,13 +197,13 @@ impl<'a> Request<'a> {
     }
 }
 
-fn set_cache_key(model: &mut ModelConfig, system: &str, prefix: &str) {
+fn set_cache_key(model: &mut ModelConfig, prefix: &str) {
     let Some(params) = &mut model.request_params else {
         return;
     };
     let key = LazyCell::new(|| {
         let mut hash = blake3::Hasher::new();
-        for part in [model.model_name.as_str(), system, prefix] {
+        for part in [model.model_name.as_str(), prefix] {
             hash.update(&(part.len() as u64).to_le_bytes());
             hash.update(part.as_bytes());
         }

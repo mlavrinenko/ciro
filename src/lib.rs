@@ -2,8 +2,8 @@
 //!
 //! ```
 //! # fn main() -> anyhow::Result<()> {
-//! let config = ciro::Config::parse(include_str!("../examples/subq.yaml"))?;
-//! let request = config.prepare("brief", Some("review"), "source code".into(), "")?;
+//! let config = ciro::Config::parse(include_str!("../config.yaml"))?;
+//! let request = config.prepare(None, "source code".into(), "Review this code")?;
 //! let estimate = request.estimate()?;
 //! estimate.check()?;
 //! # Ok(()) }

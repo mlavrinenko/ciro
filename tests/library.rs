@@ -2,27 +2,56 @@ use ciro::report::ErrorCode;
 use ciro::{Config, Error};
 
 #[test]
-fn named_prompts_override_the_profile_without_mutating_later_requests() -> anyhow::Result<()> {
+fn model_override_does_not_change_the_default() -> anyhow::Result<()> {
     let config = Config::parse(
         r#"
+default: local/example
+aliases:
+  short: local/example?max_tokens=10
 providers:
-  local: {name: local, engine: ollama, display_name: Local, base_url: 'http://localhost:11434'}
-profiles:
-  local: {provider: local, model: example, system: 'hello'}
-prompts:
-  long: 'hello world'
+  local:
+    engine: ollama
+    base_url: http://localhost:11434
+    models:
+      - model_name: example
 "#,
     )?;
-    let prepare = |prompt| config.prepare("local", prompt, "code".into(), "");
-    let named = prepare(Some("long"))?;
+    let prepare = |alias| config.prepare(alias, "code".into(), "Review this");
+    let short = prepare(Some("short"))?;
     let default = prepare(None)?;
-    assert_eq!(named.selection().prompt, Some("long"));
-    assert_eq!(default.selection().prompt, None);
-    assert_eq!(
-        named.estimate()?.input_tokens,
-        default.estimate()?.input_tokens + 1
-    );
+    assert_eq!(short.selection().alias, Some("short"));
+    assert_eq!(default.selection().alias, None);
+    assert_eq!(default.selection().model, "example");
+    assert_eq!(short.estimate()?.max_tokens, Some(10));
+    assert_eq!(default.estimate()?.max_tokens, None);
+    assert!(matches!(
+        config.prepare(None, "code".into(), " "),
+        Err(Error::MissingQuestion)
+    ));
     Ok(())
+}
+
+#[test]
+fn aliases_must_reference_configured_models_and_respect_limits() {
+    for (target, expected) in [
+        ("other/model", "unknown model"),
+        ("other", "requires provider/model"),
+        (
+            "subq/subq-savant-1.5?max_tokens=128001",
+            "exceeds output limit",
+        ),
+        ("subq/subq-savant-1.5?max_output_tokens=1", "use max_tokens"),
+        ("subq/subq-savant-1.5?model=other", "cannot override"),
+        ("subq/subq-savant-1.5?a=1&a=2", "duplicate parameter"),
+        ("subq/subq-savant-1.5?bad", "expected key=value"),
+    ] {
+        let text = format!(
+            "{}\naliases:\n  custom: {target}\n",
+            include_str!("../config.yaml")
+        );
+        let error = Config::parse(&text).err().unwrap();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
 }
 
 #[test]

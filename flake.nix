@@ -1,5 +1,5 @@
 {
-  description = "Send one completion request using piped stdin as context.";
+  description = "Ask one question with optional context from files and stdin.";
 
   inputs.nixpkgs.url = "https://flakehub.com/f/DeterminateSystems/nixpkgs-26.11-chilled/0.1.tar.gz";
 
@@ -26,7 +26,7 @@
               ./Cargo.lock
               ./src
               ./schemas
-              ./examples
+              ./config.yaml
               ./tests
             ];
           };

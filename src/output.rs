@@ -3,11 +3,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use ciro::report::{ErrorCode, Report};
-use ciro::{Config, Error, Estimate, Request, Selection, Stats};
-use comfy_table::{ContentArrangement, Table, presets::NOTHING};
+use ciro::{Error, Estimate, Request, Selection, Stats};
 use num_format::{Locale, ToFormattedString};
-
-use crate::cli::Resource;
 
 pub struct Output {
     pub json: bool,
@@ -21,65 +18,17 @@ fn write_json(mut writer: impl Write, report: Report<'_>) -> Result<()> {
 }
 
 impl Output {
-    pub fn config_path(&self, path: &Path) -> Result<()> {
+    pub fn install(&self, path: &Path, dry: bool) -> Result<()> {
         let path = path.to_string_lossy();
         if self.json {
-            return write_json(io::stdout().lock(), Report::ConfigPath { path: &path });
+            return write_json(io::stdout().lock(), Report::Install { path: &path, dry });
         }
-        Ok(writeln!(io::stdout(), "{path}")?)
-    }
-
-    pub fn config_check(&self) -> Result<()> {
-        if self.json {
-            return write_json(io::stdout().lock(), Report::ConfigCheck { valid: true });
-        }
-        Ok(writeln!(io::stdout(), "Configuration is valid.")?)
-    }
-
-    pub fn list(&self, resource: Resource, config: &Config) -> Result<()> {
-        let mut table = Table::new();
-        table
-            .load_preset(NOTHING)
-            .set_content_arrangement(ContentArrangement::Dynamic);
-        match resource {
-            Resource::Profiles => {
-                let profiles = config.profiles();
-                if self.json {
-                    return write_json(io::stdout().lock(), Report::Profiles { profiles });
-                }
-                table.set_header(["PROFILE", "PROVIDER", "MODEL", "MAX OUTPUT"]);
-                for p in profiles {
-                    let cap = p
-                        .max_tokens
-                        .map_or_else(|| "not set".into(), |n| n.to_formatted_string(&Locale::en));
-                    table.add_row([p.name, p.provider, p.model, &cap]);
-                }
-            }
-            Resource::Providers => {
-                let providers = config.providers();
-                if self.json {
-                    return write_json(io::stdout().lock(), Report::Providers { providers });
-                }
-                table.set_header(["PROVIDER", "ENGINE", "NAME"]);
-                for p in providers {
-                    table.add_row([p.name, p.engine, p.display_name]);
-                }
-            }
-            Resource::Prompts => {
-                let prompts = config.prompts();
-                if self.json {
-                    return write_json(io::stdout().lock(), Report::Prompts { prompts });
-                }
-                if prompts.is_empty() {
-                    return Ok(writeln!(io::stdout(), "No named prompts configured.")?);
-                }
-                table.set_header(["PROMPT", "DESCRIPTION"]);
-                for p in prompts {
-                    table.add_row([p.name, p.description]);
-                }
-            }
-        }
-        Ok(writeln!(io::stdout(), "{}", table.trim_fmt())?)
+        let verb = if dry {
+            "Would install config to"
+        } else {
+            "Installed config to"
+        };
+        Ok(writeln!(io::stdout(), "{verb} {path}")?)
     }
 
     pub fn dry(&self, request: Request<'_>) -> Result<()> {
@@ -147,12 +96,7 @@ impl Output {
 
     pub fn error(&self, error: &anyhow::Error) {
         let domain = error.downcast_ref::<Error>();
-        let message = match domain {
-            Some(Error::MissingQuestion) => "provide a question (argument or --question-file), or pipe context on stdin with a system prompt".to_owned(),
-            Some(Error::UnknownProfile(_)) => format!("{error}. See `ciro list profiles`."),
-            Some(Error::UnknownPrompt(_)) => format!("{error}. See `ciro list prompts`."),
-            _ => format!("{error:#}"),
-        };
+        let message = format!("{error:#}");
         if !self.json {
             eprintln!("error: {message}");
             return;
@@ -172,12 +116,11 @@ fn write_dry_run(
     estimate: &Estimate<'_>,
 ) -> io::Result<()> {
     let num = |n: usize| n.to_formatted_string(&Locale::en);
-    writeln!(out, "Profile          {}", selection.profile)?;
+    if let Some(alias) = selection.alias {
+        writeln!(out, "Alias            {alias}")?;
+    }
     writeln!(out, "Provider         {}", selection.provider)?;
     writeln!(out, "Model            {}", selection.model)?;
-    if let Some(prompt) = selection.prompt {
-        writeln!(out, "Prompt           {prompt}")?;
-    }
     writeln!(out, "\nEstimated input  {}", num(estimate.input_tokens))?;
     let margin = estimate.limits.margin_percent;
     if margin != 0 {

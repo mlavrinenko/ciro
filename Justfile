@@ -66,15 +66,15 @@ build:
 nix-check:
     nix flake check --no-write-lock-file
     nix run --no-write-lock-file . -- --version
-    nix run --no-write-lock-file . -- --config examples/subq.yaml config check
+    nix run --no-write-lock-file . -- --config config.yaml --dry hello
 
 [doc("Send one short paid request to SubQ with SUBQ_API_KEY")]
 smoke:
-    cargo run --locked --quiet -- --config examples/subq.yaml ask brief 'Reply with just the word OK.' --stats
+    cargo run --locked --quiet -- --config config.yaml 'Reply with just the word OK.' --stats
 
 [doc("Send two paid SubQ questions about the same ciro source bundle and compare cache stats")]
 cache-test:
     context=$(contasty --strip none src/); \
     for question in 'What does ciro do? Answer in one sentence.' 'Which hash function does ciro use? Answer with its name only.'; do \
-        cargo run --locked --quiet -- --config examples/subq.yaml ask brief "$question" --stats <<< "$context"; \
+        cargo run --locked --quiet -- --config config.yaml "$question" --stats <<< "$context"; \
     done

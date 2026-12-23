@@ -6,20 +6,17 @@
       "description": "The selected identifiers, without prompt contents or connection settings.",
       "type": "object",
       "properties": {
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "estimate": {
           "$ref": "#/$defs/Estimate"
         },
         "model": {
           "type": "string"
-        },
-        "profile": {
-          "type": "string"
-        },
-        "prompt": {
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "provider": {
           "type": "string"
@@ -31,8 +28,7 @@
       },
       "required": [
         "type",
-        "profile",
-        "prompt",
+        "alias",
         "provider",
         "model",
         "estimate"
@@ -42,6 +38,12 @@
       "description": "The selected identifiers, without prompt contents or connection settings.",
       "type": "object",
       "properties": {
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "duration_ms": {
           "type": "integer",
           "format": "uint128",
@@ -49,15 +51,6 @@
         },
         "model": {
           "type": "string"
-        },
-        "profile": {
-          "type": "string"
-        },
-        "prompt": {
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "provider": {
           "type": "string"
@@ -75,8 +68,7 @@
       },
       "required": [
         "type",
-        "profile",
-        "prompt",
+        "alias",
         "provider",
         "model",
         "text",
@@ -87,90 +79,21 @@
     {
       "type": "object",
       "properties": {
-        "profiles": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ProfileInfo"
-          }
+        "dry": {
+          "type": "boolean"
         },
-        "type": {
-          "type": "string",
-          "const": "profiles"
-        }
-      },
-      "required": [
-        "type",
-        "profiles"
-      ]
-    },
-    {
-      "type": "object",
-      "properties": {
-        "providers": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ProviderInfo"
-          }
-        },
-        "type": {
-          "type": "string",
-          "const": "providers"
-        }
-      },
-      "required": [
-        "type",
-        "providers"
-      ]
-    },
-    {
-      "type": "object",
-      "properties": {
-        "prompts": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/PromptInfo"
-          }
-        },
-        "type": {
-          "type": "string",
-          "const": "prompts"
-        }
-      },
-      "required": [
-        "type",
-        "prompts"
-      ]
-    },
-    {
-      "type": "object",
-      "properties": {
         "path": {
           "type": "string"
         },
         "type": {
           "type": "string",
-          "const": "config_path"
+          "const": "install"
         }
       },
       "required": [
         "type",
-        "path"
-      ]
-    },
-    {
-      "type": "object",
-      "properties": {
-        "type": {
-          "type": "string",
-          "const": "config_check"
-        },
-        "valid": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "type",
-        "valid"
+        "path",
+        "dry"
       ]
     },
     {
@@ -201,8 +124,7 @@
       "enum": [
         "invalid_config",
         "io_error",
-        "unknown_profile",
-        "unknown_prompt",
+        "unknown_model",
         "missing_question",
         "input_limit_exceeded",
         "context_limit_exceeded",
@@ -261,7 +183,7 @@
           "minimum": 1
         },
         "input": {
-          "description": "Maximum estimated input, including system prompt, wrapped context and question.",
+          "description": "Maximum estimated input, including wrapped context and question.",
           "type": [
             "integer",
             "null"
@@ -278,7 +200,7 @@
           "minimum": 0
         },
         "output": {
-          "description": "Maximum model.max_tokens; also its default when omitted.",
+          "description": "Maximum max_tokens; also its default when omitted.",
           "type": [
             "integer",
             "null"
@@ -293,67 +215,6 @@
         "input",
         "output",
         "margin_percent"
-      ]
-    },
-    "ProfileInfo": {
-      "type": "object",
-      "properties": {
-        "max_tokens": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "int32"
-        },
-        "model": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "provider": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "provider",
-        "model",
-        "max_tokens"
-      ]
-    },
-    "PromptInfo": {
-      "type": "object",
-      "properties": {
-        "description": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "description"
-      ]
-    },
-    "ProviderInfo": {
-      "type": "object",
-      "properties": {
-        "display_name": {
-          "type": "string"
-        },
-        "engine": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "engine",
-        "display_name"
       ]
     },
     "Usage": {

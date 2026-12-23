@@ -21,5 +21,5 @@ jobs:
         README.md
         LICENSE
         schemas
-        examples
-      smoke: -c examples/subq.yaml config check
+        config.yaml
+      smoke: -c config.yaml --dry hello

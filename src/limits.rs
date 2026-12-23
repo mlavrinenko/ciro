@@ -4,17 +4,17 @@ use serde::{Deserialize, Serialize};
 use crate::Error;
 
 /// Optional local token budgets. Input is estimated, not a provider token count.
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     /// Total window for estimated input plus requested output.
     #[cfg_attr(test, schemars(range(min = 1)))]
     pub context: Option<usize>,
-    /// Maximum estimated input, including system prompt, wrapped context and question.
+    /// Maximum estimated input, including wrapped context and question.
     #[cfg_attr(test, schemars(range(min = 1)))]
     pub input: Option<usize>,
-    /// Maximum model.max_tokens; also its default when omitted.
+    /// Maximum max_tokens; also its default when omitted.
     #[cfg_attr(test, schemars(range(min = 1)))]
     pub output: Option<i32>,
     /// Extra percentage for tokenizer differences and provider framing.
@@ -51,15 +51,10 @@ impl Limits {
         self.input.is_some() || self.context.is_some()
     }
 
-    pub fn estimate(
-        &self,
-        system: &str,
-        text: &str,
-        max_tokens: Option<i32>,
-    ) -> Result<Estimate<'_>> {
+    pub fn estimate(&self, text: &str, max_tokens: Option<i32>) -> Result<Estimate<'_>> {
         let output = self.max_tokens(max_tokens)?.map(|n| n as usize);
         let tokenizer = bpe_openai::o200k_base();
-        let tokens = tokenizer.count(system) + tokenizer.count(text);
+        let tokens = tokenizer.count(text);
         let percent = 100 + u128::from(self.margin_percent);
         let budgeted = usize::try_from((tokens as u128 * percent).div_ceil(100))?;
         Ok(Estimate {
@@ -119,7 +114,7 @@ mod tests {
             };
             for n in [-1, 0] {
                 assert!(limits.max_tokens(Some(n)).is_err());
-                assert!(limits.estimate("", "hello", Some(n)).is_err());
+                assert!(limits.estimate("hello", Some(n)).is_err());
             }
         }
     }
@@ -151,14 +146,14 @@ mod tests {
             output: Some(2),
             ..Default::default()
         };
-        let estimate = limits.estimate("", "hello", Some(1)).unwrap();
+        let estimate = limits.estimate("hello", Some(1)).unwrap();
         assert_eq!(estimate.input_tokens, 1);
         assert_eq!(estimate.max_tokens, Some(1));
         assert_eq!(estimate.total(), 2);
     }
 
     #[test]
-    fn inclusive_budgets_include_system_text_and_round_margin_up() -> Result<()> {
+    fn inclusive_budgets_round_margin_up() -> Result<()> {
         let limits = Limits {
             input: Some(3),
             context: Some(8),
@@ -166,8 +161,8 @@ mod tests {
             margin_percent: 15,
         };
         assert_eq!(limits.max_tokens(None)?, Some(5));
-        limits.estimate("hello", "world", None)?.check()?;
-        let over = limits.estimate("hello there", "world", None)?;
+        limits.estimate("hello world", None)?.check()?;
+        let over = limits.estimate("hello there world", None)?;
         assert!(over.check().is_err());
         Ok(())
     }
@@ -181,8 +176,8 @@ mod tests {
                 ..Default::default()
             };
             assert!(limits.requires_estimate());
-            limits.estimate("hello", "world", None)?.check()?;
-            let over = limits.estimate("hello there", "world", None)?;
+            limits.estimate("hello world", None)?.check()?;
+            let over = limits.estimate("hello there world", None)?;
             assert!(over.check().is_err());
         }
         Ok(())

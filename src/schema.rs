@@ -11,14 +11,15 @@ use crate::report::Report;
 // Editor hints for the upstream types, not a second runtime parser. Keep these objects open.
 #[allow(dead_code)]
 #[derive(JsonSchema)]
-#[schemars(extend("not" = {"anyOf": [{"required": ["models"]}, {"required": ["dynamic_models"]}]}))]
+#[schemars(extend("not" = {"anyOf": [{"required": ["name"]}, {"required": ["dynamic_models"]}]}))]
 pub struct Provider {
-    /// Provider identifier used by the upstream client.
-    name: String,
+    /// Models available on this provider.
+    #[schemars(length(min = 1))]
+    models: Vec<Model>,
     /// openai, anthropic or ollama. Each also accepts the _compatible suffix.
     engine: String,
-    /// Human-readable provider name.
-    display_name: String,
+    /// Human-readable provider name. Defaults to the provider key.
+    display_name: Option<String>,
     /// API base URL, including any API path prefix.
     base_url: String,
     /// Environment variable containing the credential, not the credential itself.
@@ -35,27 +36,25 @@ fn default_requires_auth() -> bool {
 
 #[allow(dead_code)]
 #[derive(JsonSchema)]
-#[serde(untagged)]
-pub enum Model {
-    Name(String),
-    Config {
-        /// Model identifier to send with the request.
-        model_name: String,
-        /// Requested output cap in tokens. Defaults to limits.output when set.
-        #[schemars(range(min = 1))]
-        max_tokens: Option<i32>,
-        /// Sampling temperature, if supported by the model.
-        temperature: Option<f32>,
-        #[serde(default)]
-        toolshim: bool,
-        /// Provider-specific parameters. Use "{cache_key}" for the stable prefix digest and model.max_tokens for output caps.
-        #[schemars(extend("not" = {"type": "object", "anyOf": [
+#[schemars(extend("not" = {"required": ["system"]}))]
+pub struct Model {
+    /// Model identifier sent to the provider.
+    model_name: String,
+    limits: Option<crate::Limits>,
+    /// Requested output cap in tokens. Defaults to limits.output when set.
+    #[schemars(range(min = 1))]
+    max_tokens: Option<i32>,
+    /// Sampling temperature, if supported by the model.
+    temperature: Option<f32>,
+    #[serde(default)]
+    toolshim: bool,
+    /// Provider-specific parameters. Use "{cache_key}" for the stable prefix digest and max_tokens for output caps.
+    #[schemars(extend("not" = {"type": "object", "anyOf": [
             {"required": ["max_tokens"]}, {"required": ["max_completion_tokens"]},
             {"required": ["max_output_tokens"]},
             {"required": ["options"], "properties": {"options": {"type": "object", "required": ["num_predict"]}}}
         ]}))]
-        request_params: Option<serde_json::Map<String, Value>>,
-    },
+    request_params: Option<serde_json::Map<String, Value>>,
 }
 
 const SCHEMAS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schemas");
