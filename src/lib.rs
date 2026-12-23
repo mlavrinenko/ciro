@@ -2,7 +2,7 @@
 //!
 //! ```
 //! # fn main() -> anyhow::Result<()> {
-//! let config = ciro::Config::parse(include_str!("../config.yaml"))?;
+//! let config = ciro::Config::parse(include_str!("../res/config.yaml"))?;
 //! let request = config.prepare(None, "source code".into(), "Review this code")?;
 //! let estimate = request.estimate()?;
 //! estimate.check()?;

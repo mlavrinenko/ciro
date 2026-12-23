@@ -13,7 +13,7 @@ use ciro::{Config, Error};
 use cli::Cli;
 use output::Output;
 
-const BUNDLED_CONFIG: &str = include_str!("../config.yaml");
+const BUNDLED_CONFIG: &str = include_str!("../res/config.yaml");
 
 fn main() -> ExitCode {
     let cli = Cli::read();

@@ -31,7 +31,7 @@
               ./Cargo.lock
               ./src
               ./schemas
-              ./config.yaml
+              ./res
               ./tests
               ./tools/openai-compatible-server-mock.rs
             ];

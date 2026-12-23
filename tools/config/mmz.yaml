@@ -11,7 +11,7 @@ scopes:
     - "tests/**"
     - "tools/*.rs"
     - "schemas/**"
-    - "config.yaml"
+    - "res/**"
     - "Cargo.toml"
     - "Cargo.lock"
 

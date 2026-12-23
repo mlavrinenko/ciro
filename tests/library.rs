@@ -47,7 +47,7 @@ fn aliases_must_reference_configured_models_and_respect_limits() {
     ] {
         let text = format!(
             "{}\naliases:\n  custom: {target}\n",
-            include_str!("../config.yaml")
+            include_str!("../res/config.yaml")
         );
         let error = Config::parse(&text).err().unwrap();
         assert!(format!("{error:#}").contains(expected), "{error:#}");

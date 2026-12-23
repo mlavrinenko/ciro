@@ -21,5 +21,5 @@ jobs:
         README.md
         LICENSE
         schemas
-        config.yaml
-      smoke: -c config.yaml --dry hello
+        res
+      smoke: -c res/config.yaml --dry hello

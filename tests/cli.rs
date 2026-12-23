@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tiny_http::{Header, Response, Server};
 
 const SECRET: &str = "sk-ciro-secret-value-123";
-const EXAMPLE: &str = include_str!("../config.yaml");
+const EXAMPLE: &str = include_str!("../res/config.yaml");
 
 fn ciro() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ciro"));
@@ -527,7 +527,7 @@ fn question_and_input_errors_are_local() {
         &["--json", "-c", "custom.yaml"][..],
         &["--json", "--dry"][..],
         &["--json", "  "],
-        &["--json", "config.yaml", "--"],
+        &["--json", "res/config.yaml", "--"],
         &["--json", "--"],
         &["--json", "-"],
     ] {
@@ -700,7 +700,10 @@ fn request_params_cannot_override_the_effective_output_cap() {
 
 #[test]
 fn config_override_takes_priority_over_inline_config() {
-    let report = json_ok(&["--json", "--dry", "q", "-c", "config.yaml"], "invalid");
+    let report = json_ok(
+        &["--json", "--dry", "q", "-c", "res/config.yaml"],
+        "invalid",
+    );
     assert_eq!(report["alias"], Value::Null);
     let config = EXAMPLE.replace(
         "default: subq/subq-savant-1.5",
@@ -720,7 +723,7 @@ fn cli_usage_errors_and_completion_use_flags_not_subcommands() {
         &["--prompt", "review", "question"][..],
         &["--install", "--model", "m"][..],
         &["--install", "--stats"][..],
-        &["--install", "--config", "config.yaml"][..],
+        &["--install", "--config", "res/config.yaml"][..],
         &["--install", "somewhere.yaml", "question"][..],
         &["--install", "--", "question"][..],
     ] {
@@ -754,12 +757,19 @@ fn cli_usage_errors_and_completion_use_flags_not_subcommands() {
 #[test]
 fn files_and_stdin_keep_their_order_with_both_question_forms() {
     let expected = format!(
-        "<context>\n<file path=\"config.yaml\">\n{EXAMPLE}\n</file>\n<file path=\"/dev/stdin\">\npiped\n\n</file>\n<file path=\"Cargo.toml\">\n{}\n</file>\n</context>\n\nProofread it",
+        "<context>\n<file path=\"res/config.yaml\">\n{EXAMPLE}\n</file>\n<file path=\"/dev/stdin\">\npiped\n\n</file>\n<file path=\"Cargo.toml\">\n{}\n</file>\n</context>\n\nProofread it",
         include_str!("../Cargo.toml")
     );
     for args in [
-        &["config.yaml", "-", "Cargo.toml", "Proofread it"][..],
-        &["config.yaml", "-", "Cargo.toml", "--", "Proofread", "it"],
+        &["res/config.yaml", "-", "Cargo.toml", "Proofread it"][..],
+        &[
+            "res/config.yaml",
+            "-",
+            "Cargo.toml",
+            "--",
+            "Proofread",
+            "it",
+        ],
     ] {
         let (body, _) = request(args, "piped\n", Value::Null);
         assert_eq!(body["messages"][1]["content"], expected);
@@ -776,11 +786,11 @@ fn files_and_stdin_keep_their_order_with_both_question_forms() {
 
 #[test]
 fn last_positional_is_literal_even_when_it_names_a_file() {
-    let (body, _) = request(&["config.yaml", "Cargo.toml"], "", Value::Null);
+    let (body, _) = request(&["res/config.yaml", "Cargo.toml"], "", Value::Null);
     assert_eq!(
         body["messages"][1]["content"],
         format!(
-            "<context>\n<file path=\"config.yaml\">\n{EXAMPLE}\n</file>\n</context>\n\nCargo.toml"
+            "<context>\n<file path=\"res/config.yaml\">\n{EXAMPLE}\n</file>\n</context>\n\nCargo.toml"
         )
     );
 }
@@ -814,7 +824,7 @@ fn context_raw_newline_question_only_and_stdin_selection() {
     assert!(body.get("reasoning_effort").is_none());
     assert_eq!(body["messages"][1]["content"], "why the sky is blue?");
     let (body, _) = request(
-        &["--model", "plain", "config.yaml", "question"],
+        &["--model", "plain", "res/config.yaml", "question"],
         "ignored",
         Value::Null,
     );
