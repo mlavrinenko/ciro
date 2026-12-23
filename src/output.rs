@@ -86,7 +86,10 @@ impl Output {
             writeln!(stdout)?;
         }
         if show_stats
-            && let Ok(stats) | Err(Error::Empty(stats) | Error::Truncated(stats)) = &result
+            && let Ok(stats)
+            | Err(
+                Error::Empty(stats) | Error::Truncated(stats) | Error::InvalidResponse(_, stats),
+            ) = &result
         {
             print_stats(stats);
         }

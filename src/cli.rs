@@ -25,6 +25,10 @@ pub struct Cli {
     #[arg(short, long, value_name = "MODEL")]
     pub model: Option<String>,
 
+    /// Request JSON matching FILE's JSON Schema. Buffer and validate before writing.
+    #[arg(long, value_name = "FILE", conflicts_with = "install")]
+    pub schema: Option<PathBuf>,
+
     /// Estimate tokens and check budgets offline, without credentials.
     #[arg(long)]
     pub dry: bool,

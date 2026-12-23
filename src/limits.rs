@@ -52,9 +52,18 @@ impl Limits {
     }
 
     pub fn estimate(&self, text: &str, max_tokens: Option<i32>) -> Result<Estimate<'_>> {
+        self.estimate_with_params(text, max_tokens, None)
+    }
+
+    pub(crate) fn estimate_with_params(
+        &self,
+        text: &str,
+        max_tokens: Option<i32>,
+        params: Option<&str>,
+    ) -> Result<Estimate<'_>> {
         let output = self.max_tokens(max_tokens)?.map(|n| n as usize);
         let tokenizer = bpe_openai::o200k_base();
-        let tokens = tokenizer.count(text);
+        let tokens = tokenizer.count(text) + params.map_or(0, |p| tokenizer.count(p));
         let percent = 100 + u128::from(self.margin_percent);
         let budgeted = usize::try_from((tokens as u128 * percent).div_ceil(100))?;
         Ok(Estimate {

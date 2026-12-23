@@ -37,7 +37,12 @@ fn run(cli: Cli, output: &Output) -> Result<()> {
     }
     let config = load_config(cli.config)?;
     let target = config.select(cli.model.as_deref())?;
-    let request = target.prepare(read_context(cli.files)?, &question)?;
+    let mut request = target.prepare(read_context(cli.files)?, &question)?;
+    if let Some(path) = cli.schema {
+        let schema = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        request = request.with_schema(&schema)?;
+    }
     if cli.dry {
         return output.dry(request);
     }

@@ -13,6 +13,8 @@ use crate::report::Report;
 #[derive(JsonSchema)]
 #[schemars(extend("not" = {"anyOf": [{"required": ["name"]}, {"required": ["dynamic_models"]}]}))]
 pub struct Provider {
+    /// Extra request_params for --schema only. Use "{schema}" for the JSON Schema value. Overrides matching top-level model parameters.
+    schema_request_params: Option<serde_json::Map<String, Value>>,
     /// Models available on this provider.
     #[schemars(length(min = 1))]
     models: Vec<Model>,

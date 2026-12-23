@@ -84,6 +84,21 @@ fn example_json() -> Value {
     serde_saphyr::from_str(EXAMPLE).unwrap()
 }
 
+fn schema_file(name: &str, contents: &str) -> std::path::PathBuf {
+    let path = temp_root(name).join("schema.json");
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+fn answer_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": false
+    })
+}
+
 fn with_alias() -> String {
     format!(
         "{EXAMPLE}\naliases:\n  sqs: subq/subq-savant-1.5?reasoning_effort=low&max_tokens=1024\n"
@@ -171,6 +186,16 @@ fn exchange_response(
         "providers": {"local": {
             "engine": "openai", "base_url": base_url,
             "requires_auth": false, "timeout_seconds": 5, "future_field": true,
+            "schema_request_params": {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "answer",
+                        "schema": "{schema}",
+                        "nested": ["{schema}", {"literal": "{schema}"}]
+                    }
+                }
+            },
             "models": [
                 {"model_name": "bare"},
                 {"model_name": "example", "request_params": {"custom_key": "{cache_key}",
@@ -1016,4 +1041,170 @@ fn zero_or_inconsistent_input_has_no_cache_percentage_and_unknown_stats_are_na()
     }
     let (_, stats) = request(&["--stats", "question"], "", Value::Null);
     assert!(stats.starts_with("Input: n/a  Cached: n/a  Output: n/a"));
+}
+
+#[test]
+fn schema_is_forwarded_recursively_only_when_requested() {
+    let schema = answer_schema();
+    let path = schema_file("schema-forward", &schema.to_string());
+    let path = path.to_str().unwrap();
+    let events = [
+        json!({"choices":[{"index":0,"delta":{"content":r#"{"answer":"#}}]}),
+        json!({"choices":[{"index":0,"delta":{"content":r#""ok"}"#},"finish_reason":"stop"}]}),
+    ];
+
+    let mut cmd = ciro();
+    cmd.args(["--schema", path, "question"]);
+    let (body, output) = exchange(&mut cmd, "", &events);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, br#"{"answer":"ok"}"#);
+    assert_eq!(body["response_format"]["json_schema"]["schema"], schema);
+    assert_eq!(body["fixed"], "literal");
+    assert_eq!(body["response_format"]["json_schema"]["nested"][0], schema);
+    assert_eq!(
+        body["response_format"]["json_schema"]["nested"][1]["literal"],
+        schema
+    );
+
+    let (normal, _) = request(&["question"], "", Value::Null);
+    assert!(normal.get("response_format").is_none());
+}
+
+#[test]
+fn schema_json_mode_keeps_the_answer_as_text() {
+    let schema = answer_schema();
+    let path = schema_file("schema-json-output", &schema.to_string());
+    let path = path.to_str().unwrap();
+    let events = [
+        json!({"choices":[{"index":0,"delta":{"content":r#"{"answer":"ok"}"#},"finish_reason":"stop"}]}),
+    ];
+    let mut cmd = ciro();
+    cmd.args(["--json", "--schema", path, "question"]);
+    let (body, output) = exchange(&mut cmd, "", &events);
+    let report = json_report(&output);
+    assert_eq!(report["text"], r#"{"answer":"ok"}"#);
+    assert_eq!(body["response_format"]["json_schema"]["schema"], schema);
+}
+
+#[test]
+fn schema_rejects_invalid_json_and_schema_mismatches_without_output() {
+    let path = schema_file("schema-invalid-response", &answer_schema().to_string());
+    let path = path.to_str().unwrap();
+    for text in ["not json", r#"{"other":1}"#] {
+        let events =
+            [json!({"choices":[{"index":0,"delta":{"content":text},"finish_reason":"stop"}]})];
+        let mut cmd = ciro();
+        cmd.args(["--json", "--schema", path, "question"]);
+        let (_, output) = exchange(&mut cmd, "", &events);
+        assert_json_error(&output, "invalid_response", "schema");
+    }
+}
+
+#[test]
+fn schema_truncation_does_not_publish_partial_stdout() {
+    let path = schema_file("schema-truncated", &answer_schema().to_string());
+    let path = path.to_str().unwrap();
+    let events = [
+        json!({"choices":[{"index":0,"delta":{"content":"partial"}}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}),
+    ];
+    let mut cmd = ciro();
+    cmd.args(["--schema", path, "question"]);
+    let (_, output) = exchange(&mut cmd, "", &events);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("output token limit"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn schema_dry_run_is_offline_and_schema_configuration_is_validated() {
+    let missing = temp_root("schema-missing").join("missing.json");
+    json_error(
+        &[
+            "--json",
+            "--dry",
+            "--schema",
+            missing.to_str().unwrap(),
+            "question",
+        ],
+        EXAMPLE,
+        "io_error",
+        "missing.json",
+    );
+    let path = schema_file("schema-dry", &answer_schema().to_string());
+    let path = path.to_str().unwrap();
+    let report = json_ok(&["--json", "--dry", "--schema", path, "question"], EXAMPLE);
+    assert_eq!(report["type"], "dry");
+    let plain = json_ok(&["--json", "--dry", "question"], EXAMPLE);
+    assert!(
+        report["estimate"]["input_tokens"].as_u64().unwrap()
+            > plain["estimate"]["input_tokens"].as_u64().unwrap()
+    );
+
+    let invalid_json = schema_file("schema-invalid-file", "{not json");
+    json_error(
+        &[
+            "--json",
+            "--dry",
+            "--schema",
+            invalid_json.to_str().unwrap(),
+            "question",
+        ],
+        EXAMPLE,
+        "invalid_schema",
+        "schema",
+    );
+    let invalid_schema = schema_file(
+        "schema-invalid-syntax",
+        r#"{"type":"not-a-json-schema-type"}"#,
+    );
+    json_error(
+        &[
+            "--json",
+            "--dry",
+            "--schema",
+            invalid_schema.to_str().unwrap(),
+            "question",
+        ],
+        EXAMPLE,
+        "invalid_schema",
+        "schema",
+    );
+
+    let mut config = example_json();
+    config["providers"]["subq"]["schema_request_params"] = json!({"format": "literal"});
+    json_error(
+        &["--json", "--dry", "--schema", path, "question"],
+        &config.to_string(),
+        "invalid_config",
+        "{schema}",
+    );
+
+    config["providers"]["subq"]["schema_request_params"] = json!({"max_tokens": 10});
+    json_error(
+        &["--json", "--dry", "--schema", path, "question"],
+        &config.to_string(),
+        "invalid_config",
+        "max_tokens",
+    );
+}
+
+#[test]
+fn schema_reports_unsupported_provider() {
+    let schema = schema_file("schema-unsupported", &answer_schema().to_string());
+    let schema = schema.to_str().unwrap();
+    let mut config = example_json();
+    config["providers"]["subq"]
+        .as_object_mut()
+        .unwrap()
+        .remove("schema_request_params");
+    json_error(
+        &["--json", "--schema", schema, "question"],
+        &config.to_string(),
+        "schema_unsupported",
+        "provider",
+    );
 }

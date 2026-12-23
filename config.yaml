@@ -5,6 +5,13 @@ providers:
     engine: openai
     base_url: https://api.subq.ai/v1
     api_key_env: SUBQ_API_KEY
+    schema_request_params:
+      response_format:
+        type: json_schema
+        json_schema:
+          name: response
+          strict: true
+          schema: "{schema}"
     models:
       - model_name: subq-savant-1.5
         limits:

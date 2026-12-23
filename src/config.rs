@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result, ensure};
 use oi_kit_providers::base::Provider;
@@ -37,6 +37,7 @@ pub(crate) struct Definitions {
 #[derive(Deserialize)]
 struct ProviderDefinition {
     models: Vec<ModelDefinition>,
+    schema_request_params: Option<HashMap<String, Value>>,
     #[serde(flatten)]
     settings: Map<String, Value>,
 }
@@ -50,10 +51,37 @@ struct ModelDefinition {
 }
 
 // Keep upstream fields intact: its defaults depend on which keys were explicitly set.
-pub(crate) struct Connection(String);
+pub(crate) struct Connection {
+    json: String,
+    pub schema_request_params: Option<HashMap<String, Value>>,
+}
+
+pub(crate) fn schema_slots(value: &mut Value, visit: &mut impl FnMut(&mut Value)) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|item| schema_slots(item, visit)),
+        Value::Object(map) => map.values_mut().for_each(|item| schema_slots(item, visit)),
+        Value::String(s) if s == "{schema}" => visit(value),
+        _ => {}
+    }
+}
 
 impl Connection {
-    fn new(name: &str, mut settings: Map<String, Value>) -> Result<Self> {
+    fn new(
+        name: &str,
+        mut settings: Map<String, Value>,
+        mut schema_request_params: Option<HashMap<String, Value>>,
+    ) -> Result<Self> {
+        if let Some(params) = &mut schema_request_params {
+            validate_params(params, "schema_request_params")?;
+            let mut found = false;
+            for value in params.values_mut() {
+                schema_slots(value, &mut |_| found = true);
+            }
+            ensure!(
+                found,
+                "schema_request_params must contain a {{schema}} placeholder"
+            );
+        }
         ensure!(
             !settings.contains_key("name"),
             "remove 'name'; the provider key is its name"
@@ -77,11 +105,14 @@ impl Connection {
                 "base_url must be an HTTP or HTTPS URL"
             );
         }
-        Ok(Self(json))
+        Ok(Self {
+            json,
+            schema_request_params,
+        })
     }
 
     pub fn connect(&self) -> Result<Box<dyn Provider>> {
-        from_json(&self.0, None, EnvKeyResolver)
+        from_json(&self.json, None, EnvKeyResolver)
     }
 }
 
@@ -148,25 +179,30 @@ impl Model {
     }
 
     fn validate(&mut self) -> Result<()> {
-        // The upstream adapter merges request_params after applying max_tokens.
         if let Some(params) = &self.config.request_params {
-            for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
-                ensure!(
-                    !params.contains_key(key),
-                    "use max_tokens instead of request_params.{key}"
-                );
-            }
-            ensure!(
-                params
-                    .get("options")
-                    .and_then(|v| v.get("num_predict"))
-                    .is_none(),
-                "use max_tokens instead of request_params.options.num_predict"
-            );
+            validate_params(params, "request_params")?;
         }
         self.config.max_tokens = self.limits.max_tokens(self.config.max_tokens)?;
         Ok(())
     }
+}
+
+// The upstream adapter merges request_params after applying max_tokens.
+fn validate_params(params: &HashMap<String, Value>, field: &str) -> Result<()> {
+    for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+        ensure!(
+            !params.contains_key(key),
+            "use max_tokens instead of {field}.{key}"
+        );
+    }
+    ensure!(
+        params
+            .get("options")
+            .and_then(|v| v.get("num_predict"))
+            .is_none(),
+        "use max_tokens instead of {field}.options.num_predict"
+    );
+    Ok(())
 }
 
 impl Config {
@@ -185,8 +221,9 @@ impl Config {
                 valid_name(&name) && !name.contains('/'),
                 "invalid provider name '{name}'"
             );
-            let connection = Connection::new(&name, provider.settings)
-                .with_context(|| format!("invalid provider '{name}'"))?;
+            let connection =
+                Connection::new(&name, provider.settings, provider.schema_request_params)
+                    .with_context(|| format!("invalid provider '{name}'"))?;
             ensure!(
                 !provider.models.is_empty(),
                 "no models configured for provider '{name}'"

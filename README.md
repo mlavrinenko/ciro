@@ -20,6 +20,9 @@ git diff | ciro --stats 'suggest a commit message'
 # --json for scripting, its JSON schema is here: schemas/output.schema.json.
 ciro --json docs.md src.rs -- find stale docs | jq
 
+# Request JSON and validate it locally against review.json before writing to stdout.
+git diff | ciro --schema review.json -- review this patch | jq -e '.approved'
+
 # Call a specific model. This time you'll need DEEPSEEK_API_KEY exported.
 ciro -m deepseek/deepseek-flash -- why is the whale blue?
 

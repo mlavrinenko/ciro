@@ -1,4 +1,5 @@
 use std::cell::LazyCell;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use futures::TryStreamExt;
@@ -7,11 +8,17 @@ use oi_kit_providers::model::ModelConfig;
 use serde::Serialize;
 
 use crate::Estimate;
-use crate::config::{Connection, Model};
+use crate::config::{Connection, Model, schema_slots};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error("provider '{0}' has no schema_request_params configured for --schema")]
+    SchemaUnsupported(String),
+    #[error("invalid JSON schema: {0}")]
+    InvalidSchema(String),
+    #[error("response does not match JSON schema: {0}")]
+    InvalidResponse(String, Stats),
     #[error("unknown model '{0}'")]
     UnknownModel(String),
     #[error("provide a non-empty question as one argument or after --")]
@@ -70,7 +77,7 @@ pub struct Usage {
     pub cache_write_input_tokens: Option<i64>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Stats {
     pub usage: Usage,
     pub elapsed: Duration,
@@ -81,6 +88,12 @@ pub struct Request<'a> {
     target: Target<'a>,
     text: String,
     prefix_len: usize,
+    structured: Option<StructuredOutput>,
+}
+
+struct StructuredOutput {
+    params: HashMap<String, serde_json::Value>,
+    validator: jsonschema::Validator,
 }
 
 /// A selected model and connection, ready to receive input.
@@ -111,6 +124,7 @@ impl<'a> Target<'a> {
             target: self,
             text: context,
             prefix_len,
+            structured: None,
         })
     }
 }
@@ -120,16 +134,38 @@ impl<'a> Request<'a> {
         self.target.selection
     }
 
+    /// Compile a JSON Schema offline and bind it to the provider's request template.
+    pub fn with_schema(mut self, json: &str) -> Result<Self, Error> {
+        let mut params = self
+            .target
+            .connection
+            .schema_request_params
+            .clone()
+            .ok_or_else(|| Error::SchemaUnsupported(self.selection().provider.into()))?;
+        let schema = serde_json::from_str(json).map_err(|e| Error::InvalidSchema(e.to_string()))?;
+        let validator =
+            jsonschema::validator_for(&schema).map_err(|e| Error::InvalidSchema(e.to_string()))?;
+        for value in params.values_mut() {
+            schema_slots(value, &mut |slot| *slot = schema.clone());
+        }
+        self.structured = Some(StructuredOutput { params, validator });
+        Ok(self)
+    }
+
     /// Estimate locally, including for over-budget requests. Call [`Estimate::check`] to validate.
     pub fn estimate(&self) -> Result<Estimate<'a>, Error> {
         let model = self.target.model;
+        let params = self
+            .structured
+            .as_ref()
+            .map(|s| serde_json::to_string(&s.params).expect("JSON values serialize"));
         model
             .limits
-            .estimate(&self.text, model.config.max_tokens)
+            .estimate_with_params(&self.text, model.config.max_tokens, params.as_deref())
             .map_err(Error::Estimate)
     }
 
-    /// Send once, delivering text as it arrives. A later error can invalidate earlier chunks.
+    /// Stream plain text as it arrives. With a schema, deliver only the complete validated answer.
     pub async fn ask(
         self,
         mut on_text: impl FnMut(&str) -> anyhow::Result<()>,
@@ -148,6 +184,13 @@ impl<'a> Request<'a> {
             })?;
         let mut model = target.model.config.clone();
         set_cache_key(&mut model, &self.text[..self.prefix_len]);
+        let mut answer = String::new();
+        let validator = if let Some(structured) = self.structured {
+            model = model.with_merged_request_params(structured.params);
+            Some(structured.validator)
+        } else {
+            None
+        };
         let messages = [Message::user().with_text(self.text)];
         let start = Instant::now();
         let mut stream = provider
@@ -173,7 +216,11 @@ impl<'a> Request<'a> {
                 let text = message.as_concat_text();
                 if !text.is_empty() {
                     has_text |= !text.trim().is_empty();
-                    on_text(&text).map_err(Error::Output)?;
+                    if validator.is_some() {
+                        answer.push_str(&text);
+                    } else {
+                        on_text(&text).map_err(Error::Output)?;
+                    }
                 }
             }
         }
@@ -192,6 +239,14 @@ impl<'a> Request<'a> {
         }
         if !has_text {
             return Err(Error::Empty(stats));
+        }
+        if let Some(validator) = validator {
+            let value = serde_json::from_str(&answer)
+                .map_err(|e| Error::InvalidResponse(e.to_string(), stats))?;
+            validator
+                .validate(&value)
+                .map_err(|e| Error::InvalidResponse(e.masked().to_string(), stats))?;
+            on_text(&answer).map_err(Error::Output)?;
         }
         Ok(stats)
     }

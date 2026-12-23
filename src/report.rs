@@ -38,6 +38,9 @@ pub enum Report<'a> {
 #[non_exhaustive]
 pub enum ErrorCode {
     InvalidConfig,
+    SchemaUnsupported,
+    InvalidSchema,
+    InvalidResponse,
     IoError,
     UnknownModel,
     MissingQuestion,
@@ -55,6 +58,9 @@ pub enum ErrorCode {
 impl From<&Error> for ErrorCode {
     fn from(error: &Error) -> Self {
         match error {
+            Error::SchemaUnsupported(_) => Self::SchemaUnsupported,
+            Error::InvalidSchema(_) => Self::InvalidSchema,
+            Error::InvalidResponse(..) => Self::InvalidResponse,
             Error::UnknownModel(_) => Self::UnknownModel,
             Error::MissingQuestion => Self::MissingQuestion,
             Error::InputLimitExceeded { .. } => Self::InputLimitExceeded,

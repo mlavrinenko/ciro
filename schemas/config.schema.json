@@ -202,6 +202,14 @@
           "description": "Fail if the configured credential environment variable is missing.",
           "type": "boolean",
           "default": true
+        },
+        "schema_request_params": {
+          "description": "Extra request_params for --schema only. Use \"{schema}\" for the JSON Schema value. Overrides matching top-level model parameters.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
         }
       },
       "not": {

@@ -123,6 +123,9 @@
       "type": "string",
       "enum": [
         "invalid_config",
+        "schema_unsupported",
+        "invalid_schema",
+        "invalid_response",
         "io_error",
         "unknown_model",
         "missing_question",

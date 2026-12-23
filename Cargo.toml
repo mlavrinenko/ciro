@@ -24,6 +24,7 @@ clap_complete = { version = "4.6.11", features = ["unstable-dynamic"] }
 
 dirs = "7.0.0"
 futures = "0.3.34"
+jsonschema = { version = "0.58.6", default-features = false }
 num-format = "0.4.4"
 oi-kit-providers = { version = "0.1.0-alpha.16", features = ["rustls-tls"] }
 serde = { version = "1.0.230", features = ["derive"] }
