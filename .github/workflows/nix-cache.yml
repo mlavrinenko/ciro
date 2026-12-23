@@ -10,8 +10,6 @@ permissions:
 
 jobs:
   publish:
-    uses: mlavrinenko/.github/.github/workflows/nix-cache.yml@6b020a4e4fb596848d8fdc6804707109e60b09b1 # v1
-    with:
-      packages: default
+    uses: mlavrinenko/.github/.github/workflows/nix-cache.yml@6b2c25a12f5955d77d4e9b641f75d9597c027359 # v2.0.0
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}

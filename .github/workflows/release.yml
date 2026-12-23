@@ -1,0 +1,25 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: mlavrinenko/.github/.github/workflows/rust-release.yml@6b2c25a12f5955d77d4e9b641f75d9597c027359 # v2.0.0
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      assets: |
+        README.md
+        LICENSE
+        schemas
+        examples
+      smoke: -c examples/subq.yaml config check
