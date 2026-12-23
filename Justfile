@@ -1,24 +1,9 @@
 set quiet
-set shell := ["bash", "-c", '''
-    log=$(bash -euc "$0" 2>&1) || { status=$?; printf '%s\n' "$log" >&2; exit "$status"; }
-''']
+set shell := ["bash", "-eo", "pipefail", "-c"]
+
+import 'tools/scripts/check/.justfile'
 
 default: check
-
-[doc("Check the fast stage before starting the slow stage")]
-check: fast && slow
-
-[doc("Check formatting in parallel")]
-[parallel]
-fast: rustfmt-check nixfmt-check workflow-check
-
-[doc("Lint GitHub Actions workflows")]
-workflow-check:
-    actionlint
-
-[doc("Run lint, offline tests and the Nix build in parallel")]
-[parallel]
-slow: lint coverage nix-check
 
 [doc("Check Rust formatting")]
 rustfmt-check:
@@ -33,18 +18,22 @@ fmt:
     cargo fmt --all
     nixfmt flake.nix nix/dev/shell.nix
 
+[doc("Lint GitHub Actions workflows")]
+workflow-check:
+    actionlint
+
 [doc("Lint all Rust targets")]
 lint:
-    cargo clippy --quiet --locked --all-targets -- -D warnings
+    chronic cargo clippy --quiet --locked --all-targets -- -D warnings
 
 [doc("Run offline tests including schema freshness")]
 test:
-    cargo test --quiet --locked
+    chronic cargo test --quiet --locked
 
 [doc("Require 100% line and function coverage of the CLI")]
 coverage:
     # Compiler wrappers can remap source paths and break coverage filtering.
-    env -u RUSTC_WRAPPER cargo llvm-cov --quiet --locked --ignore-filename-regex 'src/schema\.rs$' \
+    chronic env -u RUSTC_WRAPPER cargo llvm-cov --quiet --locked --ignore-filename-regex 'src/schema\.rs$' \
         --show-missing-lines --fail-under-lines 100 --fail-under-functions 100
 
 audit:
@@ -64,9 +53,9 @@ build:
 
 [doc("Build and test the Nix package, then smoke-test the installed CLI offline")]
 nix-check:
-    nix flake check --no-write-lock-file
-    nix run --no-write-lock-file . -- --version
-    nix run --no-write-lock-file . -- --config config.yaml --dry hello
+    chronic nix flake check --no-write-lock-file
+    chronic nix run --no-write-lock-file . -- --version
+    chronic nix run --no-write-lock-file . -- --config config.yaml --dry hello
 
 [doc("Run a local mock provider on a free port or PORT; prints a matching ciro command")]
 mock port="0":

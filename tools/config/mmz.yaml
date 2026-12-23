@@ -1,0 +1,57 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/mlavrinenko/mmz/refs/tags/v0.17.0/schema/mmz.schema.json
+# Relative to tools/config; the checkout is two levels up.
+root: ../..
+
+cache_dir: var/cache/mmz
+
+scopes:
+  # Everything the Rust build and tests read.
+  rust:
+    - "src/**"
+    - "tests/**"
+    - "tools/*.rs"
+    - "schemas/**"
+    - "config.yaml"
+    - "Cargo.toml"
+    - "Cargo.lock"
+
+  nix:
+    - "flake.nix"
+    - "nix/**"
+
+  ci:
+    - ".github/**"
+
+  # Shared by every gate: recipe bodies, toolchain pins and this manifest.
+  gates-meta:
+    - "Justfile"
+    - "tools/scripts/*/.justfile"
+    - "tools/config/mmz.yaml"
+    - "flake.nix"
+    - "flake.lock"
+    - "nix/**"
+
+commands:
+  - name: just rustfmt-check
+    tags: [gate]
+    inputs: [rust, gates-meta]
+
+  - name: just nixfmt-check
+    tags: [gate]
+    inputs: [nix, gates-meta]
+
+  - name: just workflow-check
+    tags: [gate]
+    inputs: [ci, gates-meta]
+
+  - name: just lint
+    tags: [gate]
+    inputs: [rust, gates-meta]
+
+  - name: just coverage
+    tags: [gate]
+    inputs: [rust, gates-meta]
+
+  - name: just nix-check
+    tags: [gate]
+    inputs: [rust, nix, gates-meta]

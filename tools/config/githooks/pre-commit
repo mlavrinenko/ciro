@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -eo pipefail
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+dev() {
+  if command -v "$1" >/dev/null 2>&1; then
+    "$@"
+  elif command -v direnv >/dev/null 2>&1 && direnv exec "$root" true 2>/dev/null; then
+    direnv exec "$root" "$@"
+  else
+    nix develop "$root" --command "$@"
+  fi
+}
+
+# Refuse commits unless every gate rule has passed against this worktree.
+dev mmz --config tools/config/mmz.yaml --is-fresh --tag gate

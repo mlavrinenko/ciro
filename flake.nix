@@ -1,10 +1,15 @@
 {
   description = "Ask one question with optional context from files and stdin.";
 
+  inputs.mmz.url = "github:mlavrinenko/mmz/v0.17.0";
   inputs.nixpkgs.url = "https://flakehub.com/f/DeterminateSystems/nixpkgs-26.11-chilled/0.1.tar.gz";
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      mmz,
+      nixpkgs,
+    }:
     let
       systems = [
         "aarch64-darwin"
@@ -56,9 +61,8 @@
         inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) default;
       });
 
-      # Reuse the package pin so downstream flakes lock no dev-only inputs.
       devShells = forAllSystems (pkgs: {
-        default = import ./nix/dev/shell.nix pkgs;
+        default = import ./nix/dev/shell.nix { inherit pkgs mmz; };
       });
     };
 }
