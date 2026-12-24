@@ -1,0 +1,24 @@
+{
+  "compaction": { "auto": false },
+  "agents": {
+    "query": {
+      "mode": "primary",
+      "system": "Include only the one matching recipe.",
+      "permissions": [{ "action": "*", "resource": "*", "effect": "deny" }]
+    }
+  },
+  "providers": {
+    "subq": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "env": ["SUBQ_API_KEY"],
+      "settings": { "baseURL": "https://api.subq.ai/v1" },
+      "body": { "tools": [], "tool_choice": "none" },
+      "models": {
+        "subq-savant-1.5": {
+          "compatibility": { "maxTokensField": "max_tokens" },
+          "limit": { "context": 4194304, "output": 128000 }
+        }
+      }
+    }
+  }
+}

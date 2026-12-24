@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "properties": {
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "recipe": { "type": "string" },
+          "command": { "type": "string" },
+          "purpose": { "type": "string" }
+        },
+        "required": ["recipe", "command", "purpose"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["checks"],
+  "additionalProperties": false
+}

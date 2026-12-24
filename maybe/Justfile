@@ -1,0 +1,36 @@
+set dotenv-load
+set script-interpreter := ["bash", "-euo", "pipefail"]
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set working-directory := ".."
+
+# Share one SubQ prefix key across the two questions, not across runs.
+key := uuid()
+params := '''
+{prompt_cache_key: $key, reasoning_effort: "low", response_format: {
+  type: "json_schema", json_schema: {name: "response", strict: true, schema: $schema[0]}
+}}
+'''
+
+[script]
+fx:
+    # $0 is the script file in Just's per-run temporary directory.
+    export FX_HOME="$(dirname "$0")"
+    sed 's/{prompt_cache_key}/{{key}}/' maybe/fx/home/settings.json > "$FX_HOME/settings.json"
+    nix shell github:numtide/llm-agents.nix/1b8196cb29e508386aa8f2be55be0ba538fc0bfc#fx nixpkgs#jq --command maybe/fx/example.sh
+
+[script]
+pi:
+    export PI_CODING_AGENT_DIR="$(dirname "$0")"
+    cp maybe/pi/home/settings.json "$PI_CODING_AGENT_DIR/"
+    nix shell nixpkgs#jq --command jq --arg key {{key}} --slurpfile schema maybe/checks.schema.json \
+      '.providers.subq.models[0].samplingParams = {{params}}' maybe/pi/home/models.json > "$PI_CODING_AGENT_DIR/models.json"
+    nix shell github:numtide/llm-agents.nix/efcd20f618b360911d3b7cee738f26abb9f88961#pi nixpkgs#jq --command maybe/pi/example.sh
+
+[script]
+opencode:
+    export OPENCODE_CONFIG_DIR="$(dirname "$0")"
+    export OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_CONFIG_PROJECT_DISABLE=1 OPENCODE_DISABLE_CLAUDE_CODE=1
+    nix shell nixpkgs#jq --command jq --arg key {{key}} --slurpfile schema maybe/checks.schema.json \
+      '.providers.subq.body += {{params}}' maybe/opencode/opencode.json > "$OPENCODE_CONFIG_DIR/opencode.json"
+    nix shell github:NixOS/nixpkgs/7687e73ff4391c39d61e37f5628756e47bfb0cdf#opencode nixpkgs#jq --command \
+      env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_CONTENT XDG_DATA_HOME="$OPENCODE_CONFIG_DIR/data" maybe/opencode/example.sh

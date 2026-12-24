@@ -1,0 +1,4 @@
+{
+  "compaction": { "enabled": false },
+  "cacheWarming": "off"
+}

@@ -1,0 +1,31 @@
+{
+  "context": false,
+  "context_limits": { "skill_catalog_bytes": 0 },
+  "permission": "deny",
+  "first_call_tool_choice": "none",
+  "max_agent_steps": 1,
+  "session_titles": false,
+  "cache_warming": false,
+  "models": {
+    "deepseek": "deepseek-flash",
+    "subq": "subq-savant-1.5"
+  },
+  "providers": {
+    "deepseek": {
+      "protocol": "openai-chat-completions",
+      "base_url": "https://api.deepseek.com/v1",
+      "auth": { "type": "bearer", "env": "DEEPSEEK_API_KEY" }
+    },
+    "subq": {
+      "protocol": "openai-chat-completions",
+      "base_url": "https://api.subq.ai/v1",
+      "auth": { "type": "bearer", "env": "SUBQ_API_KEY" },
+      "model_defaults": {
+        "request": {
+          "prompt_cache_key": "{prompt_cache_key}",
+          "reasoning_effort": "low"
+        }
+      }
+    }
+  }
+}

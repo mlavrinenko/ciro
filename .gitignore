@@ -3,3 +3,5 @@
 /result
 /target
 /var
+/maybe/fx/home/*
+!/maybe/fx/home/settings.json
