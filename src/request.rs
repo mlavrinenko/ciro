@@ -25,16 +25,16 @@ pub enum Error {
     MissingQuestion,
     #[error("failed to estimate token usage: {0}")]
     Estimate(#[source] anyhow::Error),
-    #[error("estimated input of {input} tokens exceeds input limit {limit}")]
-    InputLimitExceeded { input: usize, limit: usize },
     #[error(
-        "estimated input {input} plus requested output {output} exceeds context window {limit}"
+        "estimated input of {} tokens exceeds input limit {limit}",
+        .estimate.budgeted_input_tokens
     )]
-    ContextLimitExceeded {
-        input: usize,
-        output: usize,
-        limit: usize,
-    },
+    InputLimitExceeded { estimate: Estimate, limit: usize },
+    #[error(
+        "estimated input {} plus requested output {} exceeds context window {limit}",
+        .estimate.budgeted_input_tokens, .estimate.max_tokens.unwrap_or_default()
+    )]
+    ContextLimitExceeded { estimate: Estimate, limit: usize },
     #[error("failed to load provider '{name}'")]
     Provider {
         name: String,
@@ -153,7 +153,7 @@ impl<'a> Request<'a> {
     }
 
     /// Estimate locally, including for over-budget requests. Call [`Estimate::check`] to validate.
-    pub fn estimate(&self) -> Result<Estimate<'a>, Error> {
+    pub fn estimate(&self) -> Result<Estimate, Error> {
         let model = self.target.model;
         let params = self
             .structured

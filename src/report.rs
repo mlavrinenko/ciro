@@ -12,7 +12,7 @@ pub enum Report<'a> {
     Dry {
         #[serde(flatten)]
         selection: Selection<'a>,
-        estimate: Estimate<'a>,
+        estimate: Estimate,
     },
     Response {
         #[serde(flatten)]
@@ -28,6 +28,10 @@ pub enum Report<'a> {
     Error {
         code: ErrorCode,
         message: String,
+        /// Present when the request exceeds a local input or context limit.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, schemars(with = "Estimate"))]
+        estimate: Option<Estimate>,
     },
 }
 

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::Error;
 
 /// Optional local token budgets. Input is estimated, not a provider token count.
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -51,7 +51,7 @@ impl Limits {
         self.input.is_some() || self.context.is_some()
     }
 
-    pub fn estimate(&self, text: &str, max_tokens: Option<i32>) -> Result<Estimate<'_>> {
+    pub fn estimate(&self, text: &str, max_tokens: Option<i32>) -> Result<Estimate> {
         self.estimate_with_params(text, max_tokens, None)
     }
 
@@ -60,14 +60,14 @@ impl Limits {
         text: &str,
         max_tokens: Option<i32>,
         params: Option<&str>,
-    ) -> Result<Estimate<'_>> {
+    ) -> Result<Estimate> {
         let output = self.max_tokens(max_tokens)?.map(|n| n as usize);
         let tokenizer = bpe_openai::o200k_base();
         let tokens = tokenizer.count(text) + params.map_or(0, |p| tokenizer.count(p));
         let percent = 100 + u128::from(self.margin_percent);
         let budgeted = usize::try_from((tokens as u128 * percent).div_ceil(100))?;
         Ok(Estimate {
-            limits: self,
+            limits: *self,
             input_tokens: tokens,
             budgeted_input_tokens: budgeted,
             max_tokens: output,
@@ -75,16 +75,16 @@ impl Limits {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct Estimate<'a> {
-    pub limits: &'a Limits,
+pub struct Estimate {
+    pub limits: Limits,
     pub input_tokens: usize,
     pub budgeted_input_tokens: usize,
     pub max_tokens: Option<usize>,
 }
 
-impl Estimate<'_> {
+impl Estimate {
     pub fn total(&self) -> usize {
         self.budgeted_input_tokens
             .saturating_add(self.max_tokens.unwrap_or_default())
@@ -95,14 +95,16 @@ impl Estimate<'_> {
         if let Some(limit) = self.limits.input
             && input > limit
         {
-            return Err(Error::InputLimitExceeded { input, limit });
+            return Err(Error::InputLimitExceeded {
+                estimate: *self,
+                limit,
+            });
         }
         if let Some(limit) = self.limits.context
             && self.total() > limit
         {
             return Err(Error::ContextLimitExceeded {
-                input,
-                output: self.max_tokens.unwrap_or_default(),
+                estimate: *self,
                 limit,
             });
         }

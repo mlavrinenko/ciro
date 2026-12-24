@@ -52,6 +52,7 @@ YAML
 
 # Call something by an alias.
 ciro -c "$tmp/ciro.yaml" -m dsf -- invent a whale joke
+ciro -c "$tmp/ciro.yaml" --dry --json -m dsf README.md -- summarize 2>&1 | jq -r 'select(.estimate) | .alias // "sqs"'
 ```
 
 ## Not convinced yet?
@@ -65,10 +66,7 @@ It makes a perfect sense to use the tools you already have, so, here's what some
 | Dynamic system text | ✅ None | ❌ [UTC date, Git state, workspace][fx-context] | ⚠️ [Working directory][pi-system] | ❌ [Date and environment][oc-system] |
 | Reuse cached code across questions | ✅ [Automatic key](src/request.rs#L255-L271) | ⚠️ [Custom key][fx-key], same day and Git state | ✅ [Custom key][pi-params], same directory | ⚠️ [Custom key][oc-body], same day and environment |
 | Request strict JSON Schema | ✅ [`--schema`](res/config.yaml#L8-L14) + [local validation](src/request.rs#L243-L249) | ❌ [Prompt only][fx-format] | ✅ [`samplingParams`][pi-params], no local validation | ✅ [`body`][oc-body], no local validation |
-| Stdin cap (4M-token target) | ✅ [Configurable token budget](src/limits.rs#L6-L22) | ❌ [8 MiB][fx-limit] (≈2.1M code tokens) | ✅ [No fixed cap][pi-stdin] | ✅ [No fixed cap][oc-stdin] with [auto-compaction off][oc-compact] |
-
-Prefix caching depends on the provider. The same key won’t preserve a hit if the date or other text before the code changes.
-The token estimate uses the median token density of these four codebases ([`o200k_base`](src/limits.rs#L65-L66)).
+| Stdin cap (4M-token target) | ✅ [Configurable token budget](src/limits.rs#L6-L22) | ❌ [8 MiB][fx-limit] (≈2M code tokens) | ✅ [No fixed cap][pi-stdin] | ✅ [No fixed cap][oc-stdin] with [auto-compaction off][oc-compact] |
 
 [fx-tools]: https://github.com/vercel-labs/fx/blob/v0.0.21/src/gateway/function_tools.zig#L58-L61
 [fx-skills]: https://github.com/vercel-labs/fx/blob/v0.0.21/src/core/skills/skill_runtime.zig#L6595-L6599

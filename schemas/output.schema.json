@@ -102,6 +102,10 @@
         "code": {
           "$ref": "#/$defs/ErrorCode"
         },
+        "estimate": {
+          "description": "Present when the request exceeds a local input or context limit.",
+          "$ref": "#/$defs/Estimate"
+        },
         "message": {
           "type": "string"
         },

@@ -153,6 +153,11 @@ fn assert_json_error(output: &Output, code: &str, expected: &str) -> Value {
     let error: Value = serde_json::from_str(stderr.trim_end()).unwrap();
     assert_eq!(error["type"], "error");
     assert_eq!(error["code"], code, "{error}");
+    assert_eq!(
+        error.get("estimate").is_some(),
+        matches!(code, "input_limit_exceeded" | "context_limit_exceeded"),
+        "{error}"
+    );
     let message = error["message"].as_str().unwrap();
     assert!(message.contains(expected), "{message:?}");
     error
@@ -496,8 +501,16 @@ fn dry_prints_report_before_failing_over_budget_checks() {
     assert!(text.contains("4,193,277 tokens remaining"));
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("exceeds input limit 1"), "{stderr}");
+}
+
+#[test]
+fn json_budget_errors_preserve_the_full_estimate() {
     let args = ["--json", "--dry", "-m", "sqs", "hello world"];
-    json_error(&args, &yaml, "input_limit_exceeded", "input limit 1");
+    let yaml = with_alias().replace("input: 3872000", "input: 1");
+    let error = json_error(&args, &yaml, "input_limit_exceeded", "input limit 1");
+    let mut expected = json_ok(&args, &with_alias())["estimate"].take();
+    expected["limits"]["input"] = json!(1);
+    assert_eq!(error["estimate"], expected);
 }
 
 #[test]
@@ -576,12 +589,16 @@ fn oversized_live_ask_fails_before_resolving_credentials() {
         ),
     ] {
         let yaml = EXAMPLE.replace(from, to);
-        let args = ["This is longer than one token"];
-        let stderr = plain_err(&args, &yaml);
+        let question = "hello world";
+        let stderr = plain_err(&[question], &yaml);
         assert!(stderr.contains(expected), "{stderr:?}");
         assert!(!stderr.contains("failed to load provider"), "{stderr:?}");
-        let args = ["--json", "This is longer than one token"];
-        json_error(&args, &yaml, code, expected);
+        let live = json_error(&["--json", question], &yaml, code, expected);
+        let dry = json_error(&["--json", "--dry", question], &yaml, code, expected);
+        assert_eq!(live, dry);
+        assert_eq!(live["estimate"]["input_tokens"], 2);
+        assert_eq!(live["estimate"]["budgeted_input_tokens"], 3);
+        assert_eq!(live["estimate"]["max_tokens"], 128000);
     }
 }
 

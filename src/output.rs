@@ -109,14 +109,28 @@ impl Output {
             None if error.is::<io::Error>() => ErrorCode::IoError,
             None => ErrorCode::InvalidConfig,
         };
-        let _ = write_json(io::stderr().lock(), Report::Error { code, message });
+        let estimate = match domain {
+            Some(
+                Error::InputLimitExceeded { estimate, .. }
+                | Error::ContextLimitExceeded { estimate, .. },
+            ) => Some(*estimate),
+            _ => None,
+        };
+        let _ = write_json(
+            io::stderr().lock(),
+            Report::Error {
+                code,
+                message,
+                estimate,
+            },
+        );
     }
 }
 
 fn write_dry_run(
     mut out: impl Write,
     selection: Selection<'_>,
-    estimate: &Estimate<'_>,
+    estimate: &Estimate,
 ) -> io::Result<()> {
     let num = |n: usize| n.to_formatted_string(&Locale::en);
     if let Some(alias) = selection.alias {
