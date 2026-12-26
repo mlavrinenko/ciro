@@ -6,8 +6,15 @@
       "items": {
         "type": "object",
         "properties": {
-          "recipe": { "type": "string" },
-          "command": { "type": "string" },
+          "recipe": {
+            "type": "string",
+            "description": "Just recipe name only, without the colon or body.",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          },
+          "command": {
+            "type": "string",
+            "description": "Shell command from the recipe body, not the invocation of just."
+          },
           "purpose": { "type": "string" }
         },
         "required": ["recipe", "command", "purpose"],
