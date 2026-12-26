@@ -104,6 +104,16 @@
           "description": "Model identifier sent to the provider.",
           "type": "string"
         },
+        "request_headers": {
+          "description": "Per-request HTTP headers. An exact \"{cache_key}\" value uses the same model and context digest as request_params.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "request_params": {
           "description": "Provider-specific parameters. Use \"{cache_key}\" for the stable prefix digest and max_tokens for output caps.",
           "type": [
@@ -210,6 +220,15 @@
             "null"
           ],
           "additionalProperties": true
+        },
+        "timeout_seconds": {
+          "description": "Provider HTTP timeout in seconds, not a deadline across retries.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "not": {

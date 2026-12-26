@@ -13,6 +13,10 @@ pub enum Report<'a> {
         #[serde(flatten)]
         selection: Selection<'a>,
         estimate: Estimate,
+        /// Assembled user message, including file contents and stdin. Only present on a successful dry run.
+        prompt: &'a str,
+        /// Model and context digest, or null if no request parameter or header uses "{cache_key}".
+        cache_key: Option<String>,
     },
     Response {
         #[serde(flatten)]
@@ -32,6 +36,14 @@ pub enum Report<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, schemars(with = "Estimate"))]
         estimate: Option<Estimate>,
+        /// Last known token counts for an attempted request. Unreported counts are null.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, schemars(with = "Usage"))]
+        usage: Option<Usage>,
+        /// Elapsed time for an attempted request.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, schemars(with = "u128"))]
+        duration_ms: Option<u128>,
     },
 }
 
@@ -72,10 +84,10 @@ impl From<&Error> for ErrorCode {
             Error::Estimate(_) => Self::EstimateFailed,
             Error::Provider { .. } => Self::ProviderUnavailable,
             Error::Start { .. } => Self::RequestFailed,
-            Error::Stream(_) => Self::StreamFailed,
+            Error::Stream(..) => Self::StreamFailed,
             Error::Truncated(_) => Self::OutputLimitReached,
             Error::Empty(_) => Self::EmptyResponse,
-            Error::Output(_) => Self::OutputFailed,
+            Error::Output(..) => Self::OutputFailed,
         }
     }
 }

@@ -4,5 +4,6 @@
 
 - Ask one question with optional, ordered context from files and stdin.
 - Select a provider/model or alias with `--model`, or use the bundled Savant default.
-- Estimate tokens and check budgets offline with `--dry`.
-- Report usage statistics and support structured JSON output.
+- Estimate tokens and check budgets offline with `--dry`. Add `--json` to see the full prompt and cache key.
+- Derive `{cache_key}` from the model and context for request parameters and HTTP headers.
+- Report elapsed time and available token counts with `--stats` or `--json`, even on request failures.

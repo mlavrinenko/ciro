@@ -29,7 +29,7 @@ pub struct Cli {
     #[arg(long, value_name = "FILE", conflicts_with = "install")]
     pub schema: Option<PathBuf>,
 
-    /// Estimate tokens and check budgets offline, without credentials.
+    /// Estimate tokens and check budgets offline. With --json, include the full prompt and cache key.
     #[arg(long)]
     pub dry: bool,
 

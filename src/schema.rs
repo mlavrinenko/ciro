@@ -24,6 +24,8 @@ pub struct Provider {
     display_name: Option<String>,
     /// API base URL, including any API path prefix.
     base_url: String,
+    /// Provider HTTP timeout in seconds, not a deadline across retries.
+    timeout_seconds: Option<u64>,
     /// Environment variable containing the credential, not the credential itself.
     #[serde(default)]
     api_key_env: String,
@@ -50,6 +52,8 @@ pub struct Model {
     temperature: Option<f32>,
     #[serde(default)]
     toolshim: bool,
+    /// Per-request HTTP headers. An exact "{cache_key}" value uses the same model and context digest as request_params.
+    request_headers: Option<std::collections::HashMap<String, String>>,
     /// Provider-specific parameters. Use "{cache_key}" for the stable prefix digest and max_tokens for output caps.
     #[schemars(extend("not" = {"type": "object", "anyOf": [
             {"required": ["max_tokens"]}, {"required": ["max_completion_tokens"]},

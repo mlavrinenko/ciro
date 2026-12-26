@@ -46,6 +46,8 @@ struct ProviderDefinition {
 struct ModelDefinition {
     #[serde(default)]
     limits: Limits,
+    // Upstream accepts these at request time but skips them during deserialization.
+    request_headers: Option<HashMap<String, String>>,
     #[serde(flatten)]
     settings: Map<String, Value>,
 }
@@ -133,6 +135,7 @@ impl ModelDefinition {
         // Upstream requires this field on deserialization, but defaults it to false in new().
         self.settings.entry("toolshim").or_insert(false.into());
         let config: ModelConfig = serde_path_to_error::deserialize(Value::Object(self.settings))?;
+        let config = config.with_request_headers(self.request_headers);
         ensure!(
             valid_name(&config.model_name),
             "invalid model name '{}'",

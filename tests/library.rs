@@ -57,7 +57,13 @@ fn aliases_must_reference_configured_models_and_respect_limits() {
 #[test]
 fn local_failures_are_distinct_from_provider_failures() {
     let estimate = Error::Estimate(anyhow::anyhow!("token count overflow"));
-    let output = Error::Output(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
+    let output = Error::Output(
+        std::io::Error::from(std::io::ErrorKind::BrokenPipe).into(),
+        ciro::Stats {
+            usage: ciro::Usage::default(),
+            elapsed: std::time::Duration::ZERO,
+        },
+    );
     assert_eq!(ErrorCode::from(&estimate), ErrorCode::EstimateFailed);
     assert_eq!(ErrorCode::from(&output), ErrorCode::OutputFailed);
 }

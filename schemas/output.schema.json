@@ -12,10 +12,21 @@
             "null"
           ]
         },
+        "cache_key": {
+          "description": "Model and context digest, or null if no request parameter or header uses \"{cache_key}\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "estimate": {
           "$ref": "#/$defs/Estimate"
         },
         "model": {
+          "type": "string"
+        },
+        "prompt": {
+          "description": "Assembled user message, including file contents and stdin. Only present on a successful dry run.",
           "type": "string"
         },
         "provider": {
@@ -31,7 +42,9 @@
         "alias",
         "provider",
         "model",
-        "estimate"
+        "estimate",
+        "prompt",
+        "cache_key"
       ]
     },
     {
@@ -102,6 +115,12 @@
         "code": {
           "$ref": "#/$defs/ErrorCode"
         },
+        "duration_ms": {
+          "description": "Elapsed time for an attempted request.",
+          "type": "integer",
+          "format": "uint128",
+          "minimum": 0
+        },
         "estimate": {
           "description": "Present when the request exceeds a local input or context limit.",
           "$ref": "#/$defs/Estimate"
@@ -112,6 +131,10 @@
         "type": {
           "type": "string",
           "const": "error"
+        },
+        "usage": {
+          "description": "Last known token counts for an attempted request. Unreported counts are null.",
+          "$ref": "#/$defs/Usage"
         }
       },
       "required": [

@@ -44,6 +44,8 @@ impl Output {
                 Report::Dry {
                     selection,
                     estimate,
+                    prompt: request.prompt(),
+                    cache_key: request.cache_key(),
                 },
             );
         }
@@ -68,7 +70,8 @@ impl Output {
                     usage: stats.usage,
                     duration_ms: stats.elapsed.as_millis(),
                 },
-            );
+            )
+            .map_err(|e| Error::Output(e, stats).into());
         }
 
         let mut stdout = io::stdout();
@@ -85,13 +88,14 @@ impl Output {
         if needs_newline && stdout.is_terminal() {
             writeln!(stdout)?;
         }
-        if show_stats
-            && let Ok(stats)
-            | Err(
-                Error::Empty(stats) | Error::Truncated(stats) | Error::InvalidResponse(_, stats),
-            ) = &result
-        {
-            print_stats(stats);
+        if show_stats {
+            let stats = match &result {
+                Ok(stats) => Some(*stats),
+                Err(error) => error.stats(),
+            };
+            if let Some(stats) = stats {
+                print_stats(&stats);
+            }
         }
         result?;
         Ok(())
@@ -116,12 +120,15 @@ impl Output {
             ) => Some(*estimate),
             _ => None,
         };
+        let stats = domain.and_then(Error::stats);
         let _ = write_json(
             io::stderr().lock(),
             Report::Error {
                 code,
                 message,
                 estimate,
+                usage: stats.map(|s| s.usage),
+                duration_ms: stats.map(|s| s.elapsed.as_millis()),
             },
         );
     }

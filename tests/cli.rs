@@ -153,6 +153,19 @@ fn assert_json_error(output: &Output, code: &str, expected: &str) -> Value {
     let error: Value = serde_json::from_str(stderr.trim_end()).unwrap();
     assert_eq!(error["type"], "error");
     assert_eq!(error["code"], code, "{error}");
+    assert!(error.get("prompt").is_none());
+    assert!(error.get("cache_key").is_none());
+    let started = matches!(
+        code,
+        "request_failed"
+            | "invalid_response"
+            | "empty_response"
+            | "output_limit_reached"
+            | "stream_failed"
+            | "output_failed"
+    );
+    assert_eq!(error["usage"].is_object(), started, "{error}");
+    assert_eq!(error["duration_ms"].is_u64(), started, "{error}");
     assert_eq!(
         error.get("estimate").is_some(),
         matches!(code, "input_limit_exceeded" | "context_limit_exceeded"),
@@ -519,8 +532,11 @@ fn dry_json_reports_estimates_without_credentials() {
         &["--json", "--dry", "-m", "sqs", "hello world"],
         &with_alias(),
     );
+    let key = report["cache_key"].as_str().unwrap();
+    assert_eq!(key.len(), 64);
     let expected = json!({"type": "dry", "alias": "sqs",
         "provider": "subq", "model": "subq-savant-1.5",
+        "prompt": "hello world", "cache_key": key,
         "estimate": {"input_tokens": 2, "budgeted_input_tokens": 3, "max_tokens": 1024,
             "limits": {"context": 4194304, "input": 3872000, "output": 128000, "margin_percent": 15}}});
     assert_eq!(report, expected);
@@ -528,6 +544,7 @@ fn dry_json_reports_estimates_without_credentials() {
     let report = json_ok(&["--dry", "-m", "sqs", "hello", "--json"], &config);
     let expected = json!({"type": "dry", "alias": "sqs",
         "provider": "subq", "model": "subq-savant-1.5",
+        "prompt": "hello", "cache_key": key,
         "estimate": {"input_tokens": 1, "budgeted_input_tokens": 1, "max_tokens": null,
             "limits": {"context": null, "input": null, "output": null, "margin_percent": 0}}});
     assert_eq!(report, expected);
@@ -854,6 +871,85 @@ fn context_raw_newline_question_only_and_stdin_selection() {
 }
 
 #[test]
+fn dry_preview_matches_the_sent_prompt_and_cache_key() {
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let mut config = example_json();
+    let provider = &mut config["providers"]["subq"];
+    provider["base_url"] = json!(format!("http://{}/v1", server.server_addr()));
+    provider["requires_auth"] = json!(false);
+    provider["headers"] = json!({"x-static": SECRET});
+    let model = &mut provider["models"][0];
+    model["request_headers"] = json!({"x-route": "{cache_key}", "x-literal": "prefix-{cache_key}"});
+    model["request_params"]["literal"] = json!("{cache_key}-suffix");
+    let dry = |config: &Value| {
+        let output = run_stdin(
+            &["--dry", "--json", "--", "review", "this"],
+            &config.to_string(),
+            "code",
+        );
+        let report = json_report(&output);
+        assert!(!report.to_string().contains(SECRET));
+        report
+    };
+    let preview = dry(&config);
+    let key = preview["cache_key"].as_str().unwrap();
+    assert_eq!(key.len(), 64);
+    let send = |config: &Value, flags: &[&str], expected_route: &str| {
+        let child = spawn(
+            ciro()
+                .env("CIRO_CONFIG", config.to_string())
+                .env("NO_PROXY", "*")
+                .args(flags)
+                .args(["--", "review", "this"]),
+            "code",
+        );
+        let mut req = server
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        let header = |name| {
+            req.headers()
+                .iter()
+                .find(|h| h.field.equiv(name))
+                .unwrap()
+                .value
+                .as_str()
+        };
+        assert_eq!(header("x-route"), expected_route);
+        assert_eq!(header("x-static"), SECRET);
+        assert_eq!(header("x-literal"), "prefix-{cache_key}");
+        let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
+        assert_eq!(body["messages"][1]["content"], preview["prompt"]);
+        assert!(body.get("request_headers").is_none());
+        let event = json!({"choices":[{"index":0,"delta":{"content":"OK"}}]});
+        let response = Response::from_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+            .with_header(Header::from_bytes("Content-Type", "text/event-stream").unwrap());
+        req.respond(response).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(key));
+        body
+    };
+    let body = send(&config, &[], key);
+    assert_eq!(body["prompt_cache_key"], key);
+    assert_eq!(body["literal"], "{cache_key}-suffix");
+    config["providers"]["subq"]["models"][0]["request_params"] = Value::Null;
+    assert_eq!(dry(&config)["cache_key"], key);
+    assert!(
+        send(&config, &["--json"], key)
+            .get("prompt_cache_key")
+            .is_none()
+    );
+    config["providers"]["subq"]["models"][0]["request_headers"]["x-route"] = json!("fixed");
+    assert_eq!(dry(&config).get("cache_key"), Some(&Value::Null));
+    assert!(
+        send(&config, &["--json"], "fixed")
+            .get("prompt_cache_key")
+            .is_none()
+    );
+}
+
+#[test]
 fn cache_key_ignores_question_and_reasoning_effort_is_forwarded() {
     let (a, _) = request(
         &["--model", "p", "first question"],
@@ -943,11 +1039,21 @@ fn json_stream_errors_use_codes_and_publish_no_partial_output() {
     ] {
         let events = [
             json!({"choices":[{"index":0,"delta":{"content":text}}]}),
+            json!({"model":"example","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":1,
+                "total_tokens":13,"prompt_tokens_details":{"cached_tokens":8}}}),
+            json!({"model":"example","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,
+                "total_tokens":14}}),
             last,
         ];
         let mut cmd = ciro();
         cmd.args(["--json", "question"]);
-        assert_json_error(&exchange(&mut cmd, "", &events).1, code, expected);
+        let error = assert_json_error(&exchange(&mut cmd, SECRET, &events).1, code, expected);
+        assert_eq!(
+            error["usage"],
+            json!({"input_tokens":12,"output_tokens":2,"total_tokens":14,
+            "cache_read_input_tokens":8,"cache_write_input_tokens":null})
+        );
+        assert!(!error.to_string().contains(SECRET));
     }
 }
 
@@ -968,8 +1074,42 @@ fn request_failure_names_the_provider_in_plain_and_json_errors() {
     assert!(stderr.contains("too much context"), "{stderr}");
     let output = ask(&["--json", "question"]);
     let error = assert_json_error(&output, "request_failed", "failed to start request");
+    assert!(
+        error["usage"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(Value::is_null)
+    );
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("too much context"));
+}
+
+#[test]
+fn broken_output_preserves_available_stats() {
+    let schema = schema_file("broken-output", &answer_schema().to_string());
+    let events = [
+        json!({"model":"example","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2}}),
+        json!({"choices":[{"index":0,"delta":{"content":r#"{"answer":"ok"}"#},"finish_reason":"stop"}]}),
+    ];
+    for args in [
+        &["--json"][..],
+        &["--stats"],
+        &["--stats", "--schema", schema.to_str().unwrap()],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut cmd = ciro();
+        cmd.args(args).arg("question").stdout(writer);
+        let output = exchange(&mut cmd, "", &events).1;
+        if args[0] == "--json" {
+            let error = assert_json_error(&output, "output_failed", "deliver response");
+            assert_eq!(error["usage"]["input_tokens"], 12);
+        } else {
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("Input: 12"));
+        }
+    }
 }
 
 #[test]
@@ -1118,12 +1258,17 @@ fn schema_rejects_invalid_json_and_schema_mismatches_without_output() {
     let path = schema_file("schema-invalid-response", &answer_schema().to_string());
     let path = path.to_str().unwrap();
     for text in ["not json", r#"{"other":1}"#] {
-        let events =
-            [json!({"choices":[{"index":0,"delta":{"content":text},"finish_reason":"stop"}]})];
+        let events = [
+            json!({"choices":[{"index":0,"delta":{"content":text},"finish_reason":"stop"}]}),
+            json!({"model":"example","choices":[],"usage":{"prompt_tokens":30,"completion_tokens":4,
+                "prompt_tokens_details":{"cached_tokens":20}}}),
+        ];
         let mut cmd = ciro();
         cmd.args(["--json", "--schema", path, "question"]);
         let (_, output) = exchange(&mut cmd, "", &events);
-        assert_json_error(&output, "invalid_response", "schema");
+        let error = assert_json_error(&output, "invalid_response", "schema");
+        assert_eq!(error["usage"]["cache_read_input_tokens"], 20);
+        assert_eq!(error["usage"]["output_tokens"], 4);
     }
 }
 
@@ -1170,6 +1315,14 @@ fn schema_dry_run_is_offline_and_schema_configuration_is_validated() {
         report["estimate"]["input_tokens"].as_u64().unwrap()
             > plain["estimate"]["input_tokens"].as_u64().unwrap()
     );
+
+    let mut overridden = example_json();
+    overridden["providers"]["subq"]["schema_request_params"]["prompt_cache_key"] = json!("fixed");
+    let report = json_ok(
+        &["--json", "--dry", "--schema", path, "question"],
+        &overridden.to_string(),
+    );
+    assert_eq!(report["cache_key"], Value::Null);
 
     let invalid_json = schema_file("schema-invalid-file", "{not json");
     json_error(
