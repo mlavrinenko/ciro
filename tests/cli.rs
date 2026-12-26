@@ -277,8 +277,21 @@ fn no_arguments_print_help_without_reading_config() {
 
 #[cfg(unix)]
 #[test]
-fn bundled_config_needs_no_user_config() {
-    let root = std::env::current_dir().unwrap().join("missing-config-dir");
+fn missing_user_config_never_falls_back_to_the_bundled_config() {
+    let root = temp_root("config-lifecycle");
+    let dry = isolated(&root)
+        .args(["--dry", "--json", "question"])
+        .output()
+        .unwrap();
+    let error = assert_json_error(&dry, "io_error", "ciro --install");
+
+    let installed = isolated(&root)
+        .args(["--install", "--json"])
+        .output()
+        .unwrap();
+    let report = json_report(&installed);
+    let path = report["path"].as_str().unwrap();
+    assert!(error["message"].as_str().unwrap().contains(path));
     let output = isolated(&root)
         .args(["--dry", "--json", "--", "why", "the", "sky", "is", "blue?"])
         .output()
@@ -289,6 +302,19 @@ fn bundled_config_needs_no_user_config() {
     assert_eq!(
         report["estimate"]["input_tokens"],
         bpe_openai::o200k_base().count("why the sky is blue?")
+    );
+
+    std::fs::remove_file(path).unwrap();
+    let live = isolated(&root)
+        .args(["missing.txt", "question"])
+        .output()
+        .unwrap();
+    assert_eq!(live.status.code(), Some(1));
+    assert!(live.stdout.is_empty());
+    let stderr = String::from_utf8(live.stderr).unwrap();
+    assert!(
+        stderr.contains(path) && stderr.contains("ciro --install"),
+        "{stderr}"
     );
 }
 

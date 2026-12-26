@@ -4,11 +4,11 @@ use clap::{CommandFactory, Parser, error::ErrorKind};
 use clap_complete::CompleteEnv;
 
 const EXAMPLES: &str = "Examples:
+  ciro --install
   ciro -- why is the sky blue?
   git show HEAD | ciro -m deepseek/deepseek-flash 'Review the last commit for performance regressions'
   cat Cargo.toml | ciro README.md - LICENSE -- Proofread it
   ciro --dry README.md 'Summarize this'
-  ciro --install
   ciro --install /tmp/ciro.yaml
 
 With no arguments, print this help.";
@@ -17,7 +17,7 @@ With no arguments, print this help.";
 #[derive(Parser)]
 #[command(version, after_help = EXAMPLES, override_usage = "ciro [OPTIONS] [FILE ...] QUESTION\n       ciro [OPTIONS] [FILE ...] -- WORDS...")]
 pub struct Cli {
-    /// Read PATH instead of inline CIRO_CONFIG, the user file or bundled defaults.
+    /// Read PATH instead of inline CIRO_CONFIG or the user config file.
     #[arg(short, long, value_name = "PATH")]
     pub config: Option<PathBuf>,
 

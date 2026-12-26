@@ -105,7 +105,14 @@ fn load_config(path: Option<PathBuf>) -> Result<Config> {
     };
     let text = match fs::read_to_string(&path) {
         Err(e) if use_default && e.kind() == io::ErrorKind::NotFound => {
-            return Config::parse(BUNDLED_CONFIG).context("invalid bundled config");
+            return Err(io::Error::new(
+                e.kind(),
+                format!(
+                    "no config at {}; run 'ciro --install' to create it",
+                    path.display()
+                ),
+            )
+            .into());
         }
         result => result.with_context(|| format!("failed to read {}", path.display()))?,
     };

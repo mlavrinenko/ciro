@@ -4,6 +4,7 @@ Ask an LLM to report back on context from files and stdin. Context in, response 
 
 ```bash
 cargo install --locked ciro # or: nix shell github:mlavrinenko/ciro
+ciro --install # Save the bundled config in your OS's user config directory.
 
 # SubQ is the bundled default. Export a key, so ciro can use it.
 read -rs SUBQ_API_KEY && export SUBQ_API_KEY
