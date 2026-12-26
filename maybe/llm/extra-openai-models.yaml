@@ -1,0 +1,10 @@
+- model_id: subq
+  model_name: subq-savant-1.5
+  api_base: https://api.subq.ai/v1
+  api_key_name: subq
+  headers:
+    # SubQ accepts this header in place of prompt_cache_key.
+    # https://docs.subq.ai/endpoints/chat-completions-api/#request-body
+    x-session-id: "{prompt_cache_key}"
+  supports_schema: true
+  reasoning: true

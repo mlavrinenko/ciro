@@ -1,0 +1,9 @@
+{
+  "name": "subq",
+  "display_name": "SubQ",
+  "engine": "openai",
+  "api_key_env": "SUBQ_API_KEY",
+  "base_url": "https://api.subq.ai/v1/chat/completions",
+  "dynamic_models": false,
+  "models": [{ "name": "subq-savant-1.5", "context_limit": 4194304 }]
+}

@@ -12,6 +12,26 @@ params := '''
 '''
 
 [script]
+llm:
+    export LLM_USER_PATH="$(dirname "$0")"
+    sed 's/{prompt_cache_key}/{{key}}/' maybe/llm/extra-openai-models.yaml > "$LLM_USER_PATH/extra-openai-models.yaml"
+    # Custom endpoints use named keys, not OPENAI_API_KEY. Keep the key out of argv.
+    umask 077
+    nix shell nixpkgs#jq --command jq -en '{subq: (env.SUBQ_API_KEY // error("Set SUBQ_API_KEY"))}' > "$LLM_USER_PATH/keys.json"
+    nix shell github:NixOS/nixpkgs/cdaea047fcab9e534ffff5011e32872ec500665d#python3Packages.llm nixpkgs#jq --command maybe/llm/example.sh
+
+[script]
+goose:
+    export GOOSE_PATH_ROOT="$(dirname "$0")"
+    mkdir -p "$GOOSE_PATH_ROOT/config/custom_providers"
+    nix shell nixpkgs#jq --command jq --arg key {{key}} --slurpfile schema maybe/checks.schema.json \
+      '.models[0].request_params = ({{params}} + {tools: [], tool_choice: "none"})' maybe/goose/subq.json > "$GOOSE_PATH_ROOT/config/custom_providers/subq.json"
+    # Goose also discovers skills and hints in the home and working directories.
+    cp Justfile maybe/goose/example.sh "$GOOSE_PATH_ROOT/"
+    cd "$GOOSE_PATH_ROOT"
+    nix shell github:numtide/llm-agents.nix/40604455a85dae86622677af601e7bc4e593399c#goose-cli nixpkgs#jq --command env HOME="$GOOSE_PATH_ROOT" ./example.sh
+
+[script]
 fx:
     # $0 is the script file in Just's per-run temporary directory.
     export FX_HOME="$(dirname "$0")"
